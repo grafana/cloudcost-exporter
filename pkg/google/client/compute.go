@@ -4,11 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"google.golang.org/api/compute/v1"
 )
 
-var ErrListInstances = errors.New("no list price was found for the sku")
+// ErrListInstances wraps failures of the aggregated instance list call.
+var ErrListInstances = errors.New("failed to list instances")
+
+// scopeUnreachable is the warning code the Compute Engine API puts on a
+// scope of an aggregated list when it could not be read.
+const scopeUnreachable = "UNREACHABLE"
 
 // ErrNilMachineType indicates the Compute Engine API returned a nil machine
 // type alongside a nil error.
@@ -47,26 +53,91 @@ func (c *Compute) getRegions(project string) ([]*compute.Region, error) {
 	return regions.Items, nil
 }
 
-func (c *Compute) listInstancesInZone(projectId, zone string) ([]*MachineSpec, error) {
-	var allInstances []*MachineSpec
-	var nextPageToken string
+// ZonalList holds the result of an aggregated list call, split by zone.
+type ZonalList[T any] struct {
+	// ByZone maps a zone name to the items found in it. A zone that was read
+	// successfully but holds nothing is present with an empty slice.
+	ByZone map[string][]T
+	// Unreachable names the zones the API could not read. Their items are
+	// missing from ByZone, so callers should keep what they had for them.
+	Unreachable []string
+}
 
-	for {
-		instances, err := c.computeService.Instances.List(projectId, zone).
-			PageToken(nextPageToken).
-			Do()
-		if err != nil {
-			return nil, fmt.Errorf("%w: %s", ErrListInstances, err.Error())
-		}
-		for _, instance := range instances.Items {
-			allInstances = append(allInstances, NewMachineSpec(instance))
-		}
-		nextPageToken = instances.NextPageToken
-		if nextPageToken == "" {
-			break
+func newZonalList[T any]() *ZonalList[T] {
+	return &ZonalList[T]{ByZone: make(map[string][]T)}
+}
+
+// zoneFromScope returns the zone name of an aggregated list scope such as
+// "zones/us-central1-a". The scope may carry a project prefix. The second
+// result is false for regional and global scopes.
+func zoneFromScope(scope string) (string, bool) {
+	parts := strings.Split(scope, "/")
+	for i := 0; i+1 < len(parts); i++ {
+		if parts[i] == "zones" && parts[i+1] != "" {
+			return parts[i+1], true
 		}
 	}
-	return allInstances, nil
+	return "", false
+}
+
+// addUnreachable records the zone behind an unreachable scope once.
+func (l *ZonalList[T]) addUnreachable(scope string) {
+	zone, ok := zoneFromScope(scope)
+	if !ok {
+		return
+	}
+	for _, z := range l.Unreachable {
+		if z == zone {
+			return
+		}
+	}
+	l.Unreachable = append(l.Unreachable, zone)
+}
+
+// finish drops zones that were also reported unreachable, so a zone never
+// appears as both read and unreadable when pages disagree.
+func (l *ZonalList[T]) finish() *ZonalList[T] {
+	for _, zone := range l.Unreachable {
+		delete(l.ByZone, zone)
+	}
+	return l
+}
+
+// listInstancesAggregated lists every instance of a project with one paginated
+// call instead of one call per zone.
+func (c *Compute) listInstancesAggregated(ctx context.Context, project string) (*ZonalList[*MachineSpec], error) {
+	result := newZonalList[*MachineSpec]()
+	err := c.computeService.Instances.AggregatedList(project).Pages(ctx, func(page *compute.InstanceAggregatedList) error {
+		if page == nil {
+			return nil
+		}
+		for _, scope := range page.Unreachables {
+			result.addUnreachable(scope)
+		}
+		for scope, scoped := range page.Items {
+			zone, ok := zoneFromScope(scope)
+			if !ok {
+				continue
+			}
+			if scoped.Warning != nil && scoped.Warning.Code == scopeUnreachable {
+				result.addUnreachable(scope)
+				continue
+			}
+			specs := result.ByZone[zone]
+			if specs == nil {
+				specs = make([]*MachineSpec, 0, len(scoped.Instances))
+			}
+			for _, instance := range scoped.Instances {
+				specs = append(specs, NewMachineSpec(instance))
+			}
+			result.ByZone[zone] = specs
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", ErrListInstances, err.Error())
+	}
+	return result.finish(), nil
 }
 
 // getMachineType returns the machine type spec (vCPU count, memory) for a
@@ -87,21 +158,35 @@ func (c *Compute) getMachineType(ctx context.Context, project, zone, machineType
 	return mt, nil
 }
 
-// listDisks will list all disks in a given zone and return a slice of compute.Disk
-func (c *Compute) listDisks(ctx context.Context, project string, zone string) ([]*compute.Disk, error) {
-	var disks []*compute.Disk
-	// TODO: How do we get this to work for multi regional disks?
-	err := c.computeService.Disks.List(project, zone).Pages(ctx, func(page *compute.DiskList) error {
+// listDisksAggregated lists every zonal disk of a project with one paginated
+// call instead of one call per zone. Regional disks are not returned: they are
+// reported under region scopes, which this exporter has never collected.
+func (c *Compute) listDisksAggregated(ctx context.Context, project string) (*ZonalList[*compute.Disk], error) {
+	result := newZonalList[*compute.Disk]()
+	err := c.computeService.Disks.AggregatedList(project).Pages(ctx, func(page *compute.DiskAggregatedList) error {
 		if page == nil {
 			return nil
 		}
-		disks = append(disks, page.Items...)
+		for _, scope := range page.Unreachables {
+			result.addUnreachable(scope)
+		}
+		for scope, scoped := range page.Items {
+			zone, ok := zoneFromScope(scope)
+			if !ok {
+				continue
+			}
+			if scoped.Warning != nil && scoped.Warning.Code == scopeUnreachable {
+				result.addUnreachable(scope)
+				continue
+			}
+			result.ByZone[zone] = append(result.ByZone[zone], scoped.Disks...)
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return disks, nil
+	return result.finish(), nil
 }
 
 func (c *Compute) listForwardingRules(ctx context.Context, project string, region string) ([]*compute.ForwardingRule, error) {

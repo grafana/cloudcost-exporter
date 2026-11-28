@@ -20,12 +20,11 @@ import (
 const (
 	subsystem = "gcp_gke"
 
-	// DefaultZoneCollectConcurrency caps the total number of zone-level goroutines
-	// (ListInstances + ListDisks) that run simultaneously per project during a
-	// scrape. GCP regions contain ~50 zones; without a limit every scrape would
-	// fire ~100 concurrent API calls per project. The default of 10 means at most
-	// 5 zones are queried in parallel, which stays well within GCP quota defaults.
-	// Override via Config.ZoneConcurrency to trade burst rate for scrape latency.
+	// DefaultZoneCollectConcurrency caps how many projects a background store
+	// populate queries at the same time. Each project costs one aggregated list
+	// call per store, so the default of 10 stays well within GCP quota defaults.
+	// The name is kept from the time the stores listed every zone separately.
+	// Override via Config.ZoneConcurrency to trade burst rate for populate latency.
 	DefaultZoneCollectConcurrency = 10
 )
 
@@ -58,7 +57,7 @@ var (
 type Config struct {
 	Projects       string
 	ScrapeInterval time.Duration
-	// ZoneConcurrency caps zone-level goroutines per project during a scrape.
+	// ZoneConcurrency caps the projects a store populate queries in parallel.
 	// Falls back to DefaultZoneCollectConcurrency.
 	ZoneConcurrency int
 }

@@ -58,13 +58,13 @@ func (c *regionsStubClient) ListBillingAccountPrices(_ context.Context, _, _ str
 func (c *regionsStubClient) GetProjectBillingAccount(_ context.Context, _ string) (string, error) {
 	panic("not implemented")
 }
-func (c *regionsStubClient) ListInstancesInZone(_, _ string) ([]*MachineSpec, error) {
+func (c *regionsStubClient) ListInstancesAggregated(_ context.Context, _ string) (*ZonalList[*MachineSpec], error) {
 	panic("not implemented")
 }
 func (c *regionsStubClient) GetMachineType(_ context.Context, _, _, _ string) (*compute.MachineType, error) {
 	panic("not implemented")
 }
-func (c *regionsStubClient) ListDisks(_ context.Context, _, _ string) ([]*compute.Disk, error) {
+func (c *regionsStubClient) ListDisksAggregated(_ context.Context, _ string) (*ZonalList[*compute.Disk], error) {
 	panic("not implemented")
 }
 func (c *regionsStubClient) ListForwardingRules(_ context.Context, _, _ string) ([]*compute.ForwardingRule, error) {
