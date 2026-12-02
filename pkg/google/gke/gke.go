@@ -51,7 +51,7 @@ var (
 		subsystem,
 		utils.PersistentVolumeCostSuffix,
 		"The cost of a GKE Persistent Volume in USD/h",
-		[]string{"cluster_name", "namespace", "persistentvolume", "disk_name", "region", "project", "storage_class", "disk_type", "use_status"},
+		[]string{"cluster_name", "namespace", "persistentvolume", "disk", "region", "project", "storage_class", "disk_type", "use_status"},
 	)
 )
 
