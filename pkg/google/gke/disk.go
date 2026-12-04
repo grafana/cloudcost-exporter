@@ -95,6 +95,12 @@ func (d Disk) Name() string {
 	return d.name
 }
 
+// DiskName will return the name of the disk as it appears in the GCP console, even if the disk has a label "kubernetes.io/created-for/pv/name".
+// This matches the disk name in the PersistentVolume spec, which can differ from the PersistentVolume name, e.g. for migrated disks.
+func (d Disk) DiskName() string {
+	return d.name
+}
+
 // coalesce will take a map and a list of keys and return the first value that is found in the map. If no value is found it will return an empty string
 func coalesce(desc map[string]string, keys ...string) string {
 	for _, key := range keys {

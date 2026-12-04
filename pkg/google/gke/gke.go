@@ -51,7 +51,7 @@ var (
 		subsystem,
 		utils.PersistentVolumeCostSuffix,
 		"The cost of a GKE Persistent Volume in USD/h",
-		[]string{"cluster_name", "namespace", "persistentvolume", "region", "project", "storage_class", "disk_type", "use_status"},
+		[]string{"cluster_name", "namespace", "persistentvolume", "disk", "region", "project", "storage_class", "disk_type", "use_status"},
 	)
 )
 
@@ -139,7 +139,7 @@ func (c *Collector) Collect(ctx context.Context, ch chan<- prometheus.Metric) er
 						persistentVolumeHourlyCostDesc,
 						prometheus.GaugeValue,
 						computeDiskCost(d, prices),
-						d.Cluster, d.Namespace(), d.Name(), d.Region(), d.Project, d.StorageClass(), d.DiskType(), d.UseStatus(),
+						d.Cluster, d.Namespace(), d.Name(), d.DiskName(), d.Region(), d.Project, d.StorageClass(), d.DiskType(), d.UseStatus(),
 					)
 					diskCount++
 				}

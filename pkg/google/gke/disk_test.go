@@ -187,6 +187,34 @@ func Test_getNameFromDisk(t *testing.T) {
 	}
 }
 
+func Test_getDiskNameFromDisk(t *testing.T) {
+	tests := map[string]struct {
+		disk *Disk
+		want string
+	}{
+		"Disk without a description should return the disks name": {
+			disk: NewDisk(&computev1.Disk{
+				Name: "migrated-801b09b5-88a5-4d59-96df-b02ac198b7c5",
+			}, ""),
+			want: "migrated-801b09b5-88a5-4d59-96df-b02ac198b7c5",
+		},
+		"Description formatted as json with a pv name should return the disks name": {
+			disk: NewDisk(&computev1.Disk{
+				Name:        "gke-test-cluster-84-pvc-32613356-4cee-481d-902f-daa7223d14ab",
+				Description: `{"kubernetes.io/created-for/pv/name":"pvc-32613356-4cee-481d-902f-daa7223d14ab"}`,
+			}, ""),
+			want: "gke-test-cluster-84-pvc-32613356-4cee-481d-902f-daa7223d14ab",
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := tt.disk.DiskName(); got != tt.want {
+				t.Errorf("getDiskNameFromDisk() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func Test_getStorageClassFromDisk(t *testing.T) {
 	tests := map[string]struct {
 		disk *Disk
