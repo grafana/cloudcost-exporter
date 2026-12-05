@@ -97,10 +97,12 @@ func computeHandler(serveMachineType bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var buf interface{}
 		switch r.URL.Path {
-		case "/projects/testing/zones/us-central1-a/instances":
-			buf = &computev1.InstanceList{Items: standaloneInstances()}
 		case "/projects/testing/zones":
 			buf = &computev1.ZoneList{Items: []*computev1.Zone{{Name: "us-central1-a"}}}
+		case "/projects/testing/aggregated/instances":
+			buf = &computev1.InstanceAggregatedList{Items: map[string]computev1.InstancesScopedList{
+				"zones/us-central1-a": {Instances: standaloneInstances()},
+			}}
 		case "/projects/testing/zones/us-central1-a/machineTypes/n1-slim":
 			if !serveMachineType {
 				w.WriteHeader(http.StatusNotFound)
@@ -229,10 +231,10 @@ func TestCollector_Collect(t *testing.T) {
 			testServer: httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var buf interface{}
 				switch r.URL.Path {
-				case "/projects/testing/zones/us-central1-a/instances":
-					buf = &computev1.InstanceList{}
 				case "/projects/testing/zones":
 					buf = &computev1.ZoneList{Items: []*computev1.Zone{{Name: "us-central1-a"}}}
+				case "/projects/testing/aggregated/instances":
+					buf = &computev1.InstanceAggregatedList{}
 				}
 				_ = json.NewEncoder(w).Encode(buf)
 			})),
