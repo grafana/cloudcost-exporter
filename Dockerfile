@@ -1,5 +1,5 @@
 # Build Go Binary
-FROM golang:1.27.1@sha256:e0174e51e81218523251d85d248a90d24c3d5e81543b4f07a5d66229397db190 AS build
+FROM golang:1.27.5@sha256:ccd523e6cd65ed286bca5101102192dae1e801ee758c6a9cc4fe2555664e460c AS build
 
 WORKDIR /app
 COPY ["go.mod", "go.sum", "./"]
@@ -10,9 +10,14 @@ COPY . .
 ENV GOCACHE=/go/pkg/mod/
 RUN  --mount=type=cache,target="/go/pkg/mod/" make build-binary
 
+# Refresh the trust store. The scratch image copies this file.
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS certs
+RUN apk add --no-cache 'ca-certificates>=20261020-r0' \
+    && update-ca-certificates
+
 # Build Image
 FROM scratch
-COPY --from=alpine:latest@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /etc/passwd /etc/passwd
 
 WORKDIR /root

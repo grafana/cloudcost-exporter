@@ -152,7 +152,7 @@ jobs:
       - name: Generate changelog
         if: needs.check-release-label.outputs.should-release == 'true'
         id: changelog
-        uses: orhun/git-cliff-action@f50e11560dce63f7c33227798f90b924471a88b5 # v4.8.0
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
         with:
           args: --latest --strip header
         env:
@@ -231,7 +231,7 @@ jobs:
       id-token: write
     steps:
       - name: Download Multi-Arch Digests, Construct and Upload Manifest (latest and main-{sha})
-        uses: grafana/shared-workflows/actions/docker-import-digests-push-manifest@e1fd5ba412232d9b76c72fcbe77acb6323ba884e # docker-import-digests-push-manifest/v0.2.2
+        uses: grafana/shared-workflows/actions/docker-import-digests-push-manifest@c5063685e4b5fde3345cd29491a9c6e982eb2bc1 # docker-import-digests-push-manifest/v0.2.3
         with:
           images: ${{ needs.build-and-export-digest.outputs.images }}
           push: true
@@ -241,7 +241,7 @@ jobs:
 
       - name: Download Multi-Arch Digests, Construct and Upload Manifest (release v{version})
         if: needs.tag-and-goreleaser.outputs.should-release == 'true'
-        uses: grafana/shared-workflows/actions/docker-import-digests-push-manifest@e1fd5ba412232d9b76c72fcbe77acb6323ba884e # docker-import-digests-push-manifest/v0.2.2
+        uses: grafana/shared-workflows/actions/docker-import-digests-push-manifest@c5063685e4b5fde3345cd29491a9c6e982eb2bc1 # docker-import-digests-push-manifest/v0.2.3
         with:
           images: ${{ needs.build-and-export-digest.outputs.images }}
           push: true

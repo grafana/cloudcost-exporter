@@ -418,6 +418,15 @@ func (spm *StoragePricingMap) GenerateStoragePricingMap(ctx context.Context) err
 
 		region := productInfo.Product.Attributes.Region
 		storageClass := productInfo.Product.Attributes.VolumeApiName
+		usageType := productInfo.Product.Attributes.UsageType
+		if isMultiAZStorage(usageType) {
+			spm.logger.LogAttrs(ctx, slog.LevelDebug, "skipping Multi-AZ storage price",
+				slog.String("region", region),
+				slog.String("volume_type", storageClass),
+				slog.String("usage_type", usageType),
+			)
+			continue
+		}
 		if spm.Regions[region] == nil {
 			spm.Regions[region] = &StoragePricing{}
 			spm.Regions[region].Storage = make(map[string]float64)
@@ -611,6 +620,7 @@ type storageProduct struct {
 		Attributes struct {
 			Region        string `json:"regionCode"`
 			VolumeApiName string `json:"volumeApiName"`
+			UsageType     string `json:"usagetype"`
 		}
 	}
 	Terms struct {
@@ -620,4 +630,13 @@ type storageProduct struct {
 			}
 		}
 	}
+}
+
+// isMultiAZStorage reports whether an EBS usage type prices Multi-AZ volumes,
+// e.g. "USE1-EBS:VolumeUsage.MULTI_AZ_1.gp3". AWS lists these under the same
+// volumeApiName as the single-AZ price, at a higher rate. The exporter cannot
+// tell the two apart from DescribeVolumes, so it prices every volume at the
+// single-AZ rate.
+func isMultiAZStorage(usageType string) bool {
+	return strings.Contains(usageType, "MULTI_AZ")
 }
