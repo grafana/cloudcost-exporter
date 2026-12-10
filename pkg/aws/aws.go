@@ -314,10 +314,9 @@ func newWithDependencies(ctx context.Context, config *Config, awsClient client.C
 			continue
 		}
 		if err != nil {
-			// Recorded rather than dropped: Collect reports it with
-			// last_scrape_error=1 and the retry below keeps trying, so a
-			// pricing API that is briefly slow no longer costs the collector
-			// for the life of the pod.
+			// Recorded as pending: Collect reports it with
+			// last_scrape_error=1, and the retry below recreates the
+			// collector once the pricing API recovers, without a pod restart.
 			logger.LogAttrs(ctx, slog.LevelError, "Error creating collector",
 				slog.String("service", service),
 				slog.String("message", err.Error()))
@@ -458,8 +457,8 @@ func (a *AWS) retryPending(ctx context.Context, create collectorFactory) {
 	}
 }
 
-// createCollector builds the collector for one service. Lifted out of
-// newWithDependencies unchanged so the background retry can call it too.
+// createCollector builds the collector for one service. Startup and the
+// background retry both call it.
 func createCollector(ctx context.Context, service string, d collectorDeps) (provider.Collector, error) {
 	switch service {
 	case serviceS3:
@@ -557,7 +556,7 @@ func createCollector(ctx context.Context, service string, d collectorDeps) (prov
 		return collector, nil
 	case serviceBedrock:
 		// Bedrock pricing lookups succeed regardless of the collector's configured regions.
-		// Note: this pins the *endpoint*, not the queried region — the collector still
+		// Note: this pins the *endpoint*, not the queried region - the collector still
 		// fetches prices per configured region via a regionCode filter. See
 		// pkg/aws/bedrock.go newPriceFetcher().
 		awsBedrockClient := client.NewAWSClient(client.Config{
