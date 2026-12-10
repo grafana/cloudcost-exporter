@@ -3,6 +3,8 @@ package aws
 import (
 	"context"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,10 +38,27 @@ func (h *countingHandler) Enabled(context.Context, slog.Level) bool { return tru
 func (h *countingHandler) WithAttrs(_ []slog.Attr) slog.Handler     { return h }
 func (h *countingHandler) WithGroup(_ string) slog.Handler          { return h }
 
+// unavailableAWSConfig points the SDK at a local server that rejects every
+// request, with SDK retries off, so a pricing call fails at once without
+// leaving the test process.
+func unavailableAWSConfig(t *testing.T) aws.Config {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "pricing API unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+	return aws.Config{
+		Region:       "us-east-1",
+		BaseEndpoint: aws.String(srv.URL),
+		Credentials:  aws.AnonymousCredentials{},
+		Retryer:      func() aws.Retryer { return aws.NopRetryer{} },
+	}
+}
+
 // newFaultInjected runs the real provider startup with the real collector
-// constructors. The pricing-dependent collectors cannot reach a pricing API
-// here, so they fail to construct, which is the same shape as the pricing API
-// being briefly unavailable during a rollout.
+// constructors. The pricing-dependent collectors get a server error from the
+// pricing API, so they fail to construct, which is the same shape as the
+// pricing API being briefly unavailable during a rollout.
 func newFaultInjected(t *testing.T, log *slog.Logger, services ...string) *AWS {
 	t.Helper()
 	ctrl := gomock.NewController(t)
@@ -62,7 +81,7 @@ func newFaultInjected(t *testing.T, log *slog.Logger, services ...string) *AWS {
 	regions := []types.Region{{RegionName: utils.StringPtr("us-east-1")}}
 	a, err := newWithDependencies(
 		t.Context(), config, mockClient, map[string]client.Client{}, regions,
-		aws.Config{Region: "us-east-1"}, aws.Config{Region: "us-east-1"},
+		unavailableAWSConfig(t), unavailableAWSConfig(t),
 	)
 	require.NoError(t, err, "a collector that fails to create must not fail startup")
 	return a
