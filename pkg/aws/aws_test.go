@@ -141,6 +141,22 @@ func Test_NewWithDependencies(t *testing.T) {
 			},
 		},
 		{
+			// A service repeated within one list must also register once.
+			name:     "service repeated within stable list registers once (case-insensitive)",
+			services: []string{"S3", "s3", " S3 "},
+			regions: []types.Region{
+				{RegionName: utils.StringPtr("us-east-1")},
+			},
+			setupMockClient: func(m *mock_client.MockClient) {
+				m.EXPECT().DescribeRegions(gomock.Any(), false).Return(nil, nil)
+			},
+			setupRegionClients: map[string]client.Client{},
+			expectedCollectors: 1,
+			validateAWS: func(t *testing.T, aws *AWS) {
+				assert.Equal(t, 1, len(aws.collectors))
+			},
+		},
+		{
 			name:     "multiple services create multiple collectors",
 			services: []string{"S3", "EC2"},
 			regions: []types.Region{
@@ -169,21 +185,6 @@ func Test_NewWithDependencies(t *testing.T) {
 			expectedCollectors: 0,
 			validateAWS: func(t *testing.T, aws *AWS) {
 				assert.Equal(t, 0, len(aws.collectors))
-			},
-		},
-		{
-			name:     "case insensitive service names",
-			services: []string{"s3", "S3"},
-			regions: []types.Region{
-				{RegionName: utils.StringPtr("us-east-1")},
-			},
-			setupMockClient: func(m *mock_client.MockClient) {
-				m.EXPECT().DescribeRegions(gomock.Any(), false).Return(nil, nil).Times(2)
-			},
-			setupRegionClients: map[string]client.Client{},
-			expectedCollectors: 2, // Both should create collectors
-			validateAWS: func(t *testing.T, aws *AWS) {
-				assert.Equal(t, 2, len(aws.collectors))
 			},
 		},
 		{
