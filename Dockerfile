@@ -1,5 +1,5 @@
 # Build Go Binary
-FROM golang:1.27.5@sha256:ccd523e6cd65ed286bca5101102192dae1e801ee758c6a9cc4fe2555664e460c AS build
+FROM golang:1.27.5@sha256:136941523eae697a27517a6ecc060bdb3638096779dc6159a0760eb4f784a0cd AS build
 
 WORKDIR /app
 COPY ["go.mod", "go.sum", "./"]
