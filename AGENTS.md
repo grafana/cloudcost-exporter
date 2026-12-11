@@ -83,7 +83,7 @@ Run `make generate` before writing tests. See reference implementations above fo
 
 - **`ExporterName` vs `MetricPrefix`**: `ExporterName` (`cloudcost_exporter`) is for operational metrics. `MetricPrefix` (`cloudcost`) is for cost metrics.
 - **`main.go` exists for mockery**: Root `main.go` exports constants so mockery finds the package. Entrypoint is `cmd/exporter/exporter.go`.
-- **Silent collector init failures**: Provider skips failed collectors and continues by design so that a collector failing does not fail the whole app. Check startup logs.
+- **Collector init failures**: A collector that fails to create does not fail the whole app. The AWS and GCP providers record it as pending, report `cloudcost_exporter_collector_last_scrape_error=1` under its collector name, and retry creation in the background with exponential backoff. The Azure provider logs the failure and skips the collector; check startup logs.
 
 ## Documentation Writing Style
 
