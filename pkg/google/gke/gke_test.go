@@ -344,9 +344,9 @@ func TestCollector_Collect(t *testing.T) {
 			testServer: httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var buf interface{}
 				switch r.URL.Path {
-				case "/projects/testing/zones/us-central1-a/instances", "/projects/testing-1/zones/us-central1-a/instances":
-					buf = &computev1.InstanceList{
-						Items: []*computev1.Instance{
+				case "/projects/testing/aggregated/instances", "/projects/testing-1/aggregated/instances":
+					buf = &computev1.InstanceAggregatedList{
+						Items: map[string]computev1.InstancesScopedList{"zones/us-central1-a": {Instances: []*computev1.Instance{
 							{
 								Name:        "test-n1",
 								MachineType: "abc/n1-slim",
@@ -404,18 +404,14 @@ func TestCollector_Collect(t *testing.T) {
 									client.GkeClusterLabel: "test",
 								},
 							},
-						},
+						}}},
 					}
 				case "/projects/testing/zones", "/projects/testing-1/zones":
-					buf = &computev1.ZoneList{
-						Items: []*computev1.Zone{
-							{
-								Name: "us-central1-a",
-							}},
-					}
-				case "/projects/testing/zones/us-central1-a/disks", "/projects/testing-1/zones/us-central1-a/disks":
-					buf = &computev1.DiskList{
-						Items: []*computev1.Disk{
+					// New resolves the regions to price from the zone list once at startup.
+					buf = &computev1.ZoneList{Items: []*computev1.Zone{{Name: "us-central1-a"}}}
+				case "/projects/testing/aggregated/disks", "/projects/testing-1/aggregated/disks":
+					buf = &computev1.DiskAggregatedList{
+						Items: map[string]computev1.DisksScopedList{"zones/us-central1-a": {Disks: []*computev1.Disk{
 							{
 								Name: "test-disk",
 								Zone: "testing/us-central1-a",
@@ -449,7 +445,7 @@ func TestCollector_Collect(t *testing.T) {
 								Type:        "pd-ssd",
 								SizeGb:      600,
 							},
-						},
+						}}},
 					}
 				default:
 					fmt.Println(r.URL.Path)
@@ -508,24 +504,17 @@ func TestCollector_Collect(t *testing.T) {
 	}
 }
 
-// concurrentGCPClient tracks the peak number of goroutines running
-// ListInstancesInZone and ListDisks simultaneously during NodeStore.Populate
-// and DiskStore.Populate.
+// concurrentGCPClient tracks the peak number of aggregated list calls in flight
+// during NodeStore.Populate and DiskStore.Populate.
 type concurrentGCPClient struct {
 	client.Client
-
-	zones []*computev1.Zone
 
 	mu                 sync.Mutex
 	currentConcurrency int
 	peakConcurrency    int
 }
 
-func (c *concurrentGCPClient) GetZones(_ string) ([]*computev1.Zone, error) {
-	return c.zones, nil
-}
-
-func (c *concurrentGCPClient) ListInstancesInZone(_ string, _ string) ([]*client.MachineSpec, error) {
+func (c *concurrentGCPClient) track() {
 	c.mu.Lock()
 	c.currentConcurrency++
 	if c.currentConcurrency > c.peakConcurrency {
@@ -538,23 +527,16 @@ func (c *concurrentGCPClient) ListInstancesInZone(_ string, _ string) ([]*client
 	c.mu.Lock()
 	c.currentConcurrency--
 	c.mu.Unlock()
-	return nil, nil
 }
 
-func (c *concurrentGCPClient) ListDisks(_ context.Context, _ string, _ string) ([]*computev1.Disk, error) {
-	c.mu.Lock()
-	c.currentConcurrency++
-	if c.currentConcurrency > c.peakConcurrency {
-		c.peakConcurrency = c.currentConcurrency
-	}
-	c.mu.Unlock()
+func (c *concurrentGCPClient) ListInstancesAggregated(_ context.Context, _ string) (*client.ZonalList[*client.MachineSpec], error) {
+	c.track()
+	return &client.ZonalList[*client.MachineSpec]{}, nil
+}
 
-	time.Sleep(10 * time.Millisecond)
-
-	c.mu.Lock()
-	c.currentConcurrency--
-	c.mu.Unlock()
-	return nil, nil
+func (c *concurrentGCPClient) ListDisksAggregated(_ context.Context, _ string) (*client.ZonalList[*computev1.Disk], error) {
+	c.track()
+	return &client.ZonalList[*computev1.Disk]{}, nil
 }
 
 func testPopulateErrorsCounter() *prometheus.CounterVec {
@@ -609,17 +591,18 @@ func newSeededDiskStore(t *testing.T, lgr *slog.Logger, gcpClient client.Client,
 	}
 }
 
-func TestNodeStore_Populate_ConcurrencyLimit(t *testing.T) {
-	// Zones > limit so the cap is actually exercised.
-	const numZones = DefaultZoneCollectConcurrency + 3
-
-	zones := make([]*computev1.Zone, numZones)
-	for i := range numZones {
-		zones[i] = &computev1.Zone{Name: fmt.Sprintf("us-central1-%c", 'a'+i)}
+func makeProjects(n int) []string {
+	projects := make([]string, n)
+	for i := range n {
+		projects[i] = fmt.Sprintf("proj-%d", i)
 	}
+	return projects
+}
 
-	fakeClient := &concurrentGCPClient{zones: zones}
-	ns := newSeededNodeStore(t, nil, fakeClient, []string{"proj1"}, nil, nil)
+func TestNodeStore_Populate_ConcurrencyLimit(t *testing.T) {
+	// Projects > limit so the cap is actually exercised.
+	fakeClient := &concurrentGCPClient{}
+	ns := newSeededNodeStore(t, nil, fakeClient, makeProjects(DefaultZoneCollectConcurrency+3), nil, nil)
 
 	ns.Populate(t.Context())
 
@@ -628,16 +611,9 @@ func TestNodeStore_Populate_ConcurrencyLimit(t *testing.T) {
 }
 
 func TestDiskStore_Populate_ConcurrencyLimit(t *testing.T) {
-	// Zones > limit so the cap is actually exercised.
-	const numZones = DefaultZoneCollectConcurrency + 3
-
-	zones := make([]*computev1.Zone, numZones)
-	for i := range numZones {
-		zones[i] = &computev1.Zone{Name: fmt.Sprintf("us-central1-%c", 'a'+i)}
-	}
-
-	fakeClient := &concurrentGCPClient{zones: zones}
-	ds := newSeededDiskStore(t, nil, fakeClient, []string{"proj1"}, nil, nil)
+	// Projects > limit so the cap is actually exercised.
+	fakeClient := &concurrentGCPClient{}
+	ds := newSeededDiskStore(t, nil, fakeClient, makeProjects(DefaultZoneCollectConcurrency+3), nil, nil)
 
 	ds.Populate(t.Context())
 
@@ -649,15 +625,9 @@ func TestDiskStore_Populate_ConcurrencyLimit(t *testing.T) {
 // NewNodeStore must cap the populate concurrency, not the default.
 func TestNewNodeStore_HonorsConcurrencyArg(t *testing.T) {
 	const customLimit = 3
-	const numZones = customLimit + 5
 
-	zones := make([]*computev1.Zone, numZones)
-	for i := range numZones {
-		zones[i] = &computev1.Zone{Name: fmt.Sprintf("us-central1-%d", i)}
-	}
-
-	fakeClient := &concurrentGCPClient{zones: zones}
-	ns := NewNodeStore(t.Context(), logger, fakeClient, []string{"proj1"}, customLimit, testPopulateErrorsCounter())
+	fakeClient := &concurrentGCPClient{}
+	ns := NewNodeStore(t.Context(), logger, fakeClient, makeProjects(customLimit+5), customLimit, testPopulateErrorsCounter())
 	<-ns.Done()
 
 	assert.LessOrEqual(t, fakeClient.peakConcurrency, customLimit,
@@ -667,15 +637,9 @@ func TestNewNodeStore_HonorsConcurrencyArg(t *testing.T) {
 // Same guard for NewDiskStore.
 func TestNewDiskStore_HonorsConcurrencyArg(t *testing.T) {
 	const customLimit = 3
-	const numZones = customLimit + 5
 
-	zones := make([]*computev1.Zone, numZones)
-	for i := range numZones {
-		zones[i] = &computev1.Zone{Name: fmt.Sprintf("us-central1-%d", i)}
-	}
-
-	fakeClient := &concurrentGCPClient{zones: zones}
-	ds := NewDiskStore(t.Context(), logger, fakeClient, []string{"proj1"}, customLimit, testPopulateErrorsCounter())
+	fakeClient := &concurrentGCPClient{}
+	ds := NewDiskStore(t.Context(), logger, fakeClient, makeProjects(customLimit+5), customLimit, testPopulateErrorsCounter())
 	<-ds.Done()
 
 	assert.LessOrEqual(t, fakeClient.peakConcurrency, customLimit,
@@ -756,121 +720,157 @@ func TestCollector_Collect_EmitsBothNodeAndDiskMetrics(t *testing.T) {
 	assert.Equal(t, totalDiskMetrics, diskCount, "expected %d disk metrics", totalDiskMetrics)
 }
 
-// programmableGCPClient returns configurable per-zone results for testing
+// programmableGCPClient returns configurable aggregated results for testing
 // partial- and total-failure paths.
 type programmableGCPClient struct {
 	client.Client
 
-	zones       []*computev1.Zone
-	instances   map[string][]*client.MachineSpec // zone name → instances (nil + present in errs means error)
-	disks       map[string][]*computev1.Disk     // zone name → disks
-	errs        map[string]error                 // zone name → error to return
-	getZonesErr error                            // returned by all GetZones calls when set
+	instances   map[string][]*client.MachineSpec // zone name -> instances
+	disks       map[string][]*computev1.Disk     // zone name -> disks
+	unreachable []string                         // zones the API reports as unreachable
+	err         error                            // returned by every aggregated call when set
 }
 
-func (p *programmableGCPClient) GetZones(_ string) ([]*computev1.Zone, error) {
-	if p.getZonesErr != nil {
-		return nil, p.getZonesErr
+func (p *programmableGCPClient) ListInstancesAggregated(_ context.Context, _ string) (*client.ZonalList[*client.MachineSpec], error) {
+	if p.err != nil {
+		return nil, p.err
 	}
-	return p.zones, nil
+	return &client.ZonalList[*client.MachineSpec]{ByZone: p.instances, Unreachable: p.unreachable}, nil
 }
 
-func (p *programmableGCPClient) ListInstancesInZone(_, zone string) ([]*client.MachineSpec, error) {
-	if err, ok := p.errs[zone]; ok {
-		return nil, err
+func (p *programmableGCPClient) ListDisksAggregated(_ context.Context, _ string) (*client.ZonalList[*computev1.Disk], error) {
+	if p.err != nil {
+		return nil, p.err
 	}
-	return p.instances[zone], nil
+	return &client.ZonalList[*computev1.Disk]{ByZone: p.disks, Unreachable: p.unreachable}, nil
 }
 
-func (p *programmableGCPClient) ListDisks(_ context.Context, _, zone string) ([]*computev1.Disk, error) {
-	if err, ok := p.errs[zone]; ok {
-		return nil, err
-	}
-	return p.disks[zone], nil
-}
-
-func TestNodeStore_Populate_PartialZoneFailure_KeepsSuccessfulZones(t *testing.T) {
+func TestNodeStore_Populate_UnreachableZone_KeepsCacheForThatZone(t *testing.T) {
 	fake := &programmableGCPClient{
-		zones: []*computev1.Zone{{Name: "zone-ok"}, {Name: "zone-bad"}},
-		instances: map[string][]*client.MachineSpec{
-			"zone-ok": {{Instance: "node-ok"}},
-		},
-		errs: map[string]error{"zone-bad": fmt.Errorf("transient gcp error")},
+		instances:   map[string][]*client.MachineSpec{"zone-ok": {{Instance: "node-ok"}}},
+		unreachable: []string{"zone-bad"},
 	}
+	seed := map[string]map[string][]*client.MachineSpec{"p1": {
+		"zone-ok":  {{Instance: "old-node"}},
+		"zone-bad": {{Instance: "stale-node"}},
+	}}
+	ns := newSeededNodeStore(t, nil, fake, []string{"p1"}, seed, nil)
 
-	ns := newSeededNodeStore(t, nil, fake, []string{"p1"}, nil, nil)
+	ns.Populate(t.Context())
+
+	var names []string
+	for _, n := range ns.GetNodes("p1") {
+		names = append(names, n.Instance)
+	}
+	assert.ElementsMatch(t, []string{"node-ok", "stale-node"}, names,
+		"the readable zone is refreshed and the unreachable zone keeps its cached nodes")
+}
+
+func TestNodeStore_Populate_ListError_PreservesStaleCache(t *testing.T) {
+	fake := &programmableGCPClient{err: fmt.Errorf("transient gcp error")}
+	seed := map[string]map[string][]*client.MachineSpec{"p1": {"stale-zone": {{Instance: "stale-node"}}}}
+	ns := newSeededNodeStore(t, nil, fake, []string{"p1"}, seed, nil)
 
 	ns.Populate(t.Context())
 
 	got := ns.GetNodes("p1")
-	require.Len(t, got, 1, "expected the successful zone's data to be stored")
-	assert.Equal(t, "node-ok", got[0].Instance)
-}
-
-func TestNodeStore_Populate_AllZonesFail_PreservesStaleCache(t *testing.T) {
-	stale := []*client.MachineSpec{{Instance: "stale-node"}}
-
-	fake := &programmableGCPClient{
-		zones: []*computev1.Zone{{Name: "zone-a"}, {Name: "zone-b"}},
-		errs: map[string]error{
-			"zone-a": fmt.Errorf("transient gcp error"),
-			"zone-b": fmt.Errorf("transient gcp error"),
-		},
-	}
-
-	ns := newSeededNodeStore(t, nil, fake, []string{"p1"}, map[string]map[string][]*client.MachineSpec{"p1": {"stale-zone": stale}}, nil)
-
-	ns.Populate(t.Context())
-
-	got := ns.GetNodes("p1")
-	require.Len(t, got, 1, "stale cache should be preserved when every zone fails")
+	require.Len(t, got, 1, "stale cache should be preserved when the list call fails")
 	assert.Equal(t, "stale-node", got[0].Instance)
 }
 
-func TestDiskStore_Populate_PartialZoneFailure_KeepsSuccessfulZones(t *testing.T) {
-	fake := &programmableGCPClient{
-		zones: []*computev1.Zone{{Name: "zone-ok"}, {Name: "zone-bad"}},
-		disks: map[string][]*computev1.Disk{
-			"zone-ok": {{Name: "disk-ok"}},
-		},
-		errs: map[string]error{"zone-bad": fmt.Errorf("transient gcp error")},
-	}
+// A zone that is read successfully and holds nothing must clear its cached
+// nodes, otherwise deleted instances would keep emitting cost metrics.
+func TestNodeStore_Populate_EmptyZoneClearsCache(t *testing.T) {
+	fake := &programmableGCPClient{instances: map[string][]*client.MachineSpec{"zone-a": {}}}
+	seed := map[string]map[string][]*client.MachineSpec{"p1": {"zone-a": {{Instance: "deleted-node"}}}}
+	ns := newSeededNodeStore(t, nil, fake, []string{"p1"}, seed, nil)
 
-	ds := newSeededDiskStore(t, nil, fake, []string{"p1"}, nil, nil)
+	ns.Populate(t.Context())
 
-	ds.Populate(t.Context())
-
-	got := ds.GetDisks("p1")
-	require.Len(t, got, 1, "expected the successful zone's data to be stored")
-	assert.Equal(t, "disk-ok", got[0].Name())
+	assert.Empty(t, ns.GetNodes("p1"))
 }
 
-func TestDiskStore_Populate_AllZonesFail_PreservesStaleCache(t *testing.T) {
-	stale := []*Disk{NewDisk(&computev1.Disk{Name: "stale-disk"}, "p1")}
-
+func TestDiskStore_Populate_UnreachableZone_KeepsCacheForThatZone(t *testing.T) {
 	fake := &programmableGCPClient{
-		zones: []*computev1.Zone{{Name: "zone-a"}, {Name: "zone-b"}},
-		errs: map[string]error{
-			"zone-a": fmt.Errorf("transient gcp error"),
-			"zone-b": fmt.Errorf("transient gcp error"),
-		},
+		disks:       map[string][]*computev1.Disk{"zone-ok": {{Name: "disk-ok"}}},
+		unreachable: []string{"zone-bad"},
 	}
+	seed := map[string]map[string][]*Disk{"p1": {
+		"zone-ok":  {NewDisk(&computev1.Disk{Name: "old-disk"}, "p1")},
+		"zone-bad": {NewDisk(&computev1.Disk{Name: "stale-disk"}, "p1")},
+	}}
+	ds := newSeededDiskStore(t, nil, fake, []string{"p1"}, seed, nil)
 
-	ds := newSeededDiskStore(t, nil, fake, []string{"p1"}, map[string]map[string][]*Disk{"p1": {"stale-zone": stale}}, nil)
+	ds.Populate(t.Context())
+
+	var names []string
+	for _, d := range ds.GetDisks("p1") {
+		names = append(names, d.Name())
+	}
+	assert.ElementsMatch(t, []string{"disk-ok", "stale-disk"}, names,
+		"the readable zone is refreshed and the unreachable zone keeps its cached disks")
+}
+
+func TestDiskStore_Populate_ListError_PreservesStaleCache(t *testing.T) {
+	fake := &programmableGCPClient{err: fmt.Errorf("transient gcp error")}
+	seed := map[string]map[string][]*Disk{"p1": {"stale-zone": {NewDisk(&computev1.Disk{Name: "stale-disk"}, "p1")}}}
+	ds := newSeededDiskStore(t, nil, fake, []string{"p1"}, seed, nil)
 
 	ds.Populate(t.Context())
 
 	got := ds.GetDisks("p1")
-	require.Len(t, got, 1, "stale cache should be preserved when every zone fails")
+	require.Len(t, got, 1, "stale cache should be preserved when the list call fails")
 	assert.Equal(t, "stale-disk", got[0].Name())
 }
 
-// blockingGCPClient blocks every list call until release is closed; saturation
-// closes once limit calls are in flight, enabling deterministic ctx-cancel tests.
+func TestDiskStore_Populate_EmptyZoneClearsCache(t *testing.T) {
+	fake := &programmableGCPClient{disks: map[string][]*computev1.Disk{"zone-a": {}}}
+	seed := map[string]map[string][]*Disk{"p1": {"zone-a": {NewDisk(&computev1.Disk{Name: "deleted-disk"}, "p1")}}}
+	ds := newSeededDiskStore(t, nil, fake, []string{"p1"}, seed, nil)
+
+	ds.Populate(t.Context())
+
+	assert.Empty(t, ds.GetDisks("p1"))
+}
+
+// One project failing must not stop its siblings from being refreshed.
+func TestNodeStore_Populate_FailedProjectDoesNotBlockSiblings(t *testing.T) {
+	fake := &perProjectGCPClient{
+		instances: map[string][]*client.MachineSpec{"p-ok": {{Instance: "node-ok"}}},
+		errs:      map[string]error{"p-bad": fmt.Errorf("transient gcp error")},
+	}
+	ns := newSeededNodeStore(t, nil, fake, []string{"p-bad", "p-ok"}, nil, nil)
+
+	ns.Populate(t.Context())
+
+	assert.Empty(t, ns.GetNodes("p-bad"))
+	got := ns.GetNodes("p-ok")
+	require.Len(t, got, 1)
+	assert.Equal(t, "node-ok", got[0].Instance)
+}
+
+// perProjectGCPClient answers per project, for tests that mix a failing project
+// with a healthy one.
+type perProjectGCPClient struct {
+	client.Client
+
+	instances map[string][]*client.MachineSpec // project -> instances, all in zone-a
+	errs      map[string]error                 // project -> error
+}
+
+func (p *perProjectGCPClient) ListInstancesAggregated(_ context.Context, project string) (*client.ZonalList[*client.MachineSpec], error) {
+	if err, ok := p.errs[project]; ok {
+		return nil, err
+	}
+	return &client.ZonalList[*client.MachineSpec]{ByZone: map[string][]*client.MachineSpec{"zone-a": p.instances[project]}}, nil
+}
+
+// blockingGCPClient blocks every aggregated list call until release is closed;
+// saturation closes once limit calls are in flight, enabling deterministic
+// ctx-cancel tests.
 type blockingGCPClient struct {
 	client.Client
 
-	zones      []*computev1.Zone
 	callCount  atomic.Int64
 	saturation chan struct{}
 	release    chan struct{}
@@ -879,131 +879,98 @@ type blockingGCPClient struct {
 	once       sync.Once
 }
 
-func (b *blockingGCPClient) GetZones(_ string) ([]*computev1.Zone, error) {
-	return b.zones, nil
-}
-
 func (b *blockingGCPClient) signalSaturation() {
 	if b.callCount.Add(1) == b.limit {
 		b.once.Do(func() { close(b.saturation) })
 	}
 }
 
-func (b *blockingGCPClient) ListInstancesInZone(_, _ string) ([]*client.MachineSpec, error) {
+func (b *blockingGCPClient) ListInstancesAggregated(_ context.Context, _ string) (*client.ZonalList[*client.MachineSpec], error) {
 	b.signalSaturation()
 	<-b.release
-	return nil, b.returnErr
-}
-
-func (b *blockingGCPClient) ListDisks(_ context.Context, _, _ string) ([]*computev1.Disk, error) {
-	b.signalSaturation()
-	<-b.release
-	return nil, b.returnErr
-}
-
-func makeZones(n int) []*computev1.Zone {
-	zones := make([]*computev1.Zone, n)
-	for i := range n {
-		zones[i] = &computev1.Zone{Name: fmt.Sprintf("zone-%d", i)}
+	if b.returnErr != nil {
+		return nil, b.returnErr
 	}
-	return zones
+	return &client.ZonalList[*client.MachineSpec]{}, nil
+}
+
+func (b *blockingGCPClient) ListDisksAggregated(_ context.Context, _ string) (*client.ZonalList[*computev1.Disk], error) {
+	b.signalSaturation()
+	<-b.release
+	if b.returnErr != nil {
+		return nil, b.returnErr
+	}
+	return &client.ZonalList[*computev1.Disk]{}, nil
+}
+
+func newBlockingClient() *blockingGCPClient {
+	return &blockingGCPClient{
+		saturation: make(chan struct{}),
+		release:    make(chan struct{}),
+		limit:      DefaultZoneCollectConcurrency,
+	}
+}
+
+// runCancelledPopulate saturates populate, cancels the context, releases the
+// in-flight calls and reports how many calls were made in total.
+func runCancelledPopulate(t *testing.T, fake *blockingGCPClient, populate func(context.Context)) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	populateDone := make(chan struct{})
+	go func() {
+		populate(ctx)
+		close(populateDone)
+	}()
+
+	select {
+	case <-fake.saturation:
+	case <-time.After(2 * time.Second):
+		close(fake.release)
+		t.Fatal("timed out waiting for in-flight calls to saturate")
+	}
+
+	cancel()
+	close(fake.release)
+
+	select {
+	case <-populateDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Populate did not return after context cancellation")
+	}
 }
 
 func TestNodeStore_Populate_HonorsContextCancellation(t *testing.T) {
-	// Zones > limit so iterations queue on sem; cancellation must unblock them.
-	const numZones = DefaultZoneCollectConcurrency * 3
+	// Projects > limit so iterations queue on the limiter; cancellation must unblock them.
+	fake := newBlockingClient()
+	ns := newSeededNodeStore(t, nil, fake, makeProjects(DefaultZoneCollectConcurrency*3), nil, nil)
 
-	fake := &blockingGCPClient{
-		zones:      makeZones(numZones),
-		saturation: make(chan struct{}),
-		release:    make(chan struct{}),
-		limit:      DefaultZoneCollectConcurrency,
-	}
-
-	ns := newSeededNodeStore(t, nil, fake, []string{"p1"}, nil, nil)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	populateDone := make(chan struct{})
-	go func() {
-		ns.Populate(ctx)
-		close(populateDone)
-	}()
-
-	select {
-	case <-fake.saturation:
-	case <-time.After(2 * time.Second):
-		close(fake.release)
-		t.Fatal("timed out waiting for in-flight calls to saturate")
-	}
-
-	cancel()
-	close(fake.release)
-
-	select {
-	case <-populateDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Populate did not return after context cancellation")
-	}
+	runCancelledPopulate(t, fake, ns.Populate)
 
 	assert.Equal(t, int64(DefaultZoneCollectConcurrency), fake.callCount.Load(),
-		"context cancellation should prevent additional zone calls beyond the in-flight batch")
+		"context cancellation should prevent additional project calls beyond the in-flight batch")
 }
 
 func TestDiskStore_Populate_HonorsContextCancellation(t *testing.T) {
-	const numZones = DefaultZoneCollectConcurrency * 3
+	fake := newBlockingClient()
+	ds := newSeededDiskStore(t, nil, fake, makeProjects(DefaultZoneCollectConcurrency*3), nil, nil)
 
-	fake := &blockingGCPClient{
-		zones:      makeZones(numZones),
-		saturation: make(chan struct{}),
-		release:    make(chan struct{}),
-		limit:      DefaultZoneCollectConcurrency,
-	}
-
-	ds := newSeededDiskStore(t, nil, fake, []string{"p1"}, nil, nil)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	populateDone := make(chan struct{})
-	go func() {
-		ds.Populate(ctx)
-		close(populateDone)
-	}()
-
-	select {
-	case <-fake.saturation:
-	case <-time.After(2 * time.Second):
-		close(fake.release)
-		t.Fatal("timed out waiting for in-flight calls to saturate")
-	}
-
-	cancel()
-	close(fake.release)
-
-	select {
-	case <-populateDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("Populate did not return after context cancellation")
-	}
+	runCancelledPopulate(t, fake, ds.Populate)
 
 	assert.Equal(t, int64(DefaultZoneCollectConcurrency), fake.callCount.Load(),
-		"context cancellation should prevent additional zone calls beyond the in-flight batch")
+		"context cancellation should prevent additional project calls beyond the in-flight batch")
 }
 
 // A tick that fires while a previous populate is still running must be dropped,
 // not stacked. Without the in-flight guard the two populates would race on
 // ns.nodes and double the GCP API load.
 func TestNodeStore_Populate_SkipsConcurrentInvocation(t *testing.T) {
-	fake := &blockingGCPClient{
-		zones:      makeZones(DefaultZoneCollectConcurrency * 2),
-		saturation: make(chan struct{}),
-		release:    make(chan struct{}),
-		limit:      DefaultZoneCollectConcurrency,
-	}
+	fake := newBlockingClient()
 
 	var logBuf bytes.Buffer
 	captureLogger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	ns := newSeededNodeStore(t, captureLogger, fake, []string{"p1"}, nil, nil)
+	ns := newSeededNodeStore(t, captureLogger, fake, makeProjects(DefaultZoneCollectConcurrency*2), nil, nil)
 
 	firstDone := make(chan struct{})
 	go func() {
@@ -1040,16 +1007,11 @@ func TestNodeStore_Populate_SkipsConcurrentInvocation(t *testing.T) {
 }
 
 func TestDiskStore_Populate_SkipsConcurrentInvocation(t *testing.T) {
-	fake := &blockingGCPClient{
-		zones:      makeZones(DefaultZoneCollectConcurrency * 2),
-		saturation: make(chan struct{}),
-		release:    make(chan struct{}),
-		limit:      DefaultZoneCollectConcurrency,
-	}
+	fake := newBlockingClient()
 
 	var logBuf bytes.Buffer
 	captureLogger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	ds := newSeededDiskStore(t, captureLogger, fake, []string{"p1"}, nil, nil)
+	ds := newSeededDiskStore(t, captureLogger, fake, makeProjects(DefaultZoneCollectConcurrency*2), nil, nil)
 
 	firstDone := make(chan struct{})
 	go func() {
@@ -1085,22 +1047,9 @@ func TestDiskStore_Populate_SkipsConcurrentInvocation(t *testing.T) {
 	<-firstDone
 }
 
-func TestNodeStore_Populate_IncrementsCounter_OnGetZonesError(t *testing.T) {
-	counter := testPopulateErrorsCounter()
-	fake := &programmableGCPClient{getZonesErr: fmt.Errorf("zone api down")}
-	ns := newSeededNodeStore(t, nil, fake, []string{"p1"}, nil, counter)
-
-	ns.Populate(t.Context())
-
-	assert.Equal(t, float64(1), testutil.ToFloat64(counter.WithLabelValues("nodes", "p1", "get_zones")))
-}
-
 func TestNodeStore_Populate_IncrementsCounter_OnListInstancesError(t *testing.T) {
 	counter := testPopulateErrorsCounter()
-	fake := &programmableGCPClient{
-		zones: []*computev1.Zone{{Name: "zone-a"}},
-		errs:  map[string]error{"zone-a": fmt.Errorf("instances api down")},
-	}
+	fake := &programmableGCPClient{err: fmt.Errorf("instances api down")}
 	ns := newSeededNodeStore(t, nil, fake, []string{"p1"}, nil, counter)
 
 	ns.Populate(t.Context())
@@ -1108,25 +1057,32 @@ func TestNodeStore_Populate_IncrementsCounter_OnListInstancesError(t *testing.T)
 	assert.Equal(t, float64(1), testutil.ToFloat64(counter.WithLabelValues("nodes", "p1", "list_instances")))
 }
 
-func TestDiskStore_Populate_IncrementsCounter_OnGetZonesError(t *testing.T) {
+func TestNodeStore_Populate_IncrementsCounter_PerUnreachableZone(t *testing.T) {
 	counter := testPopulateErrorsCounter()
-	fake := &programmableGCPClient{getZonesErr: fmt.Errorf("zone api down")}
-	ds := newSeededDiskStore(t, nil, fake, []string{"p1"}, nil, counter)
+	fake := &programmableGCPClient{unreachable: []string{"zone-a", "zone-b"}}
+	ns := newSeededNodeStore(t, nil, fake, []string{"p1"}, nil, counter)
 
-	ds.Populate(t.Context())
+	ns.Populate(t.Context())
 
-	assert.Equal(t, float64(1), testutil.ToFloat64(counter.WithLabelValues("disks", "p1", "get_zones")))
+	assert.Equal(t, float64(2), testutil.ToFloat64(counter.WithLabelValues("nodes", "p1", "list_instances")))
 }
 
 func TestDiskStore_Populate_IncrementsCounter_OnListDisksError(t *testing.T) {
 	counter := testPopulateErrorsCounter()
-	fake := &programmableGCPClient{
-		zones: []*computev1.Zone{{Name: "zone-a"}},
-		errs:  map[string]error{"zone-a": fmt.Errorf("disks api down")},
-	}
+	fake := &programmableGCPClient{err: fmt.Errorf("disks api down")}
 	ds := newSeededDiskStore(t, nil, fake, []string{"p1"}, nil, counter)
 
 	ds.Populate(t.Context())
 
 	assert.Equal(t, float64(1), testutil.ToFloat64(counter.WithLabelValues("disks", "p1", "list_disks")))
+}
+
+func TestDiskStore_Populate_IncrementsCounter_PerUnreachableZone(t *testing.T) {
+	counter := testPopulateErrorsCounter()
+	fake := &programmableGCPClient{unreachable: []string{"zone-a", "zone-b"}}
+	ds := newSeededDiskStore(t, nil, fake, []string{"p1"}, nil, counter)
+
+	ds.Populate(t.Context())
+
+	assert.Equal(t, float64(2), testutil.ToFloat64(counter.WithLabelValues("disks", "p1", "list_disks")))
 }

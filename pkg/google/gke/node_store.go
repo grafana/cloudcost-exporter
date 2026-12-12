@@ -32,7 +32,7 @@ type NodeStore struct {
 }
 
 // NewNodeStore returns a NodeStore that refreshes node inventory in the
-// background. concurrency caps in-flight zone-level calls per populate;
+// background. concurrency caps in-flight per-project calls per populate;
 // zero or negative values fall back to DefaultZoneCollectConcurrency.
 func NewNodeStore(ctx context.Context, logger *slog.Logger, gcpClient client.Client, projects []string, concurrency int, populateErrors *prometheus.CounterVec) *NodeStore {
 	if concurrency <= 0 {
@@ -79,12 +79,11 @@ func (ns *NodeStore) Populate(ctx context.Context) {
 		close(ns.initialPopulation)
 	})
 
+	// One aggregated list call per project replaces the former zone listing
+	// and per-zone instance listing, so the work is capped per project.
 	var eg errgroup.Group
 	eg.SetLimit(ns.concurrency)
 
-	// Phase 1: resolve zones for every project in parallel.
-	var mu sync.Mutex
-	zonesByProject := make(map[string][]string)
 	for _, project := range ns.projects {
 		if ctx.Err() != nil {
 			break
@@ -93,55 +92,33 @@ func (ns *NodeStore) Populate(ctx context.Context) {
 			if ctx.Err() != nil {
 				return nil
 			}
-			zones, err := ns.gcpClient.GetZones(project)
+			listed, err := ns.gcpClient.ListInstancesAggregated(ctx, project)
 			if err != nil {
-				ns.logger.LogAttrs(ctx, slog.LevelError, "failed to get zones",
+				ns.logger.LogAttrs(ctx, slog.LevelError, "failed to list instances",
 					slog.String("project", project),
 					slog.String("error", err.Error()))
-				ns.populateErrors.WithLabelValues("nodes", project, "get_zones").Inc()
-				return nil // log and continue; don't drop sibling projects
+				ns.populateErrors.WithLabelValues("nodes", project, "list_instances").Inc()
+				return nil // log and continue; keep the cache and don't drop sibling projects
 			}
-			names := make([]string, len(zones))
-			for i, zone := range zones {
-				names[i] = zone.Name
+			// An unreachable zone is missing from the result, so its cache entry
+			// is left as it was until a later populate can read it.
+			for _, zone := range listed.Unreachable {
+				ns.logger.LogAttrs(ctx, slog.LevelError, "failed to list instances in zone",
+					slog.String("project", project),
+					slog.String("zone", zone),
+					slog.String("error", "zone unreachable"))
+				ns.populateErrors.WithLabelValues("nodes", project, "list_instances").Inc()
 			}
-			mu.Lock()
-			zonesByProject[project] = names
-			mu.Unlock()
+			ns.mu.Lock()
+			if ns.nodes[project] == nil {
+				ns.nodes[project] = make(map[string][]*client.MachineSpec)
+			}
+			for zone, results := range listed.ByZone {
+				ns.nodes[project][zone] = results
+			}
+			ns.mu.Unlock()
 			return nil
 		})
-	}
-	eg.Wait() // errors are swallowed by design
-
-	// Phase 2: list instances for every (project, zone) in parallel under the
-	// same global concurrency limit.
-	for project, zones := range zonesByProject {
-		for _, zone := range zones {
-			if ctx.Err() != nil {
-				break
-			}
-			eg.Go(func() error {
-				if ctx.Err() != nil {
-					return nil
-				}
-				results, err := ns.gcpClient.ListInstancesInZone(project, zone)
-				if err != nil {
-					ns.logger.LogAttrs(ctx, slog.LevelError, "failed to list instances in zone",
-						slog.String("project", project),
-						slog.String("zone", zone),
-						slog.String("error", err.Error()))
-					ns.populateErrors.WithLabelValues("nodes", project, "list_instances").Inc()
-					return nil // log and continue; don't abort sibling zones
-				}
-				ns.mu.Lock()
-				if ns.nodes[project] == nil {
-					ns.nodes[project] = make(map[string][]*client.MachineSpec)
-				}
-				ns.nodes[project][zone] = results
-				ns.mu.Unlock()
-				return nil
-			})
-		}
 	}
 	eg.Wait()
 }

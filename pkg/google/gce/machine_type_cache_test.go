@@ -25,26 +25,22 @@ var cacheTestLogger = slog.New(slog.NewTextHandler(os.Stdout, nil))
 // gke.NodeStore can be populated without hitting a live GCP API.
 type fakeNodeStoreClient struct {
 	client.Client
-	zones     []*computev1.Zone
+	zone      string
 	instances []*computev1.Instance
 }
 
-func (f *fakeNodeStoreClient) GetZones(string) ([]*computev1.Zone, error) {
-	return f.zones, nil
-}
-
-func (f *fakeNodeStoreClient) ListInstancesInZone(string, string) ([]*client.MachineSpec, error) {
+func (f *fakeNodeStoreClient) ListInstancesAggregated(context.Context, string) (*client.ZonalList[*client.MachineSpec], error) {
 	specs := make([]*client.MachineSpec, len(f.instances))
 	for i, inst := range f.instances {
 		specs[i] = client.NewMachineSpec(inst)
 	}
-	return specs, nil
+	return &client.ZonalList[*client.MachineSpec]{ByZone: map[string][]*client.MachineSpec{f.zone: specs}}, nil
 }
 
 func newTestNodeStore(t *testing.T, instances []*computev1.Instance) *gke.NodeStore {
 	t.Helper()
 	fakeClient := &fakeNodeStoreClient{
-		zones:     []*computev1.Zone{{Name: "us-central1-a"}},
+		zone:      "us-central1-a",
 		instances: instances,
 	}
 	populateErrors := storeutil.NewPopulateErrorsCounter(subsystem)

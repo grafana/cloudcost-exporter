@@ -131,7 +131,7 @@ func (m *mockGCPClient) GetRegions(projectId string) ([]*compute.Region, error) 
 	}, nil
 }
 
-func (m *mockGCPClient) ListInstancesInZone(projectId, zone string) ([]*client.MachineSpec, error) {
+func (m *mockGCPClient) ListInstancesAggregated(ctx context.Context, projectId string) (*client.ZonalList[*client.MachineSpec], error) {
 	return nil, nil
 }
 
@@ -139,7 +139,7 @@ func (m *mockGCPClient) GetMachineType(ctx context.Context, project, zone, machi
 	return nil, nil
 }
 
-func (m *mockGCPClient) ListDisks(ctx context.Context, projectId string, zone string) ([]*compute.Disk, error) {
+func (m *mockGCPClient) ListDisksAggregated(ctx context.Context, projectId string) (*client.ZonalList[*compute.Disk], error) {
 	return nil, nil
 }
 

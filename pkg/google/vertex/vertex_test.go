@@ -312,7 +312,7 @@ func (s *stubVertexClient) GetRegions(_ string) ([]*compute.Region, error) {
 	return nil, nil
 }
 
-func (s *stubVertexClient) ListInstancesInZone(_ string, _ string) ([]*client.MachineSpec, error) {
+func (s *stubVertexClient) ListInstancesAggregated(_ context.Context, _ string) (*client.ZonalList[*client.MachineSpec], error) {
 	return nil, nil
 }
 
@@ -320,7 +320,7 @@ func (s *stubVertexClient) GetMachineType(_ context.Context, _, _, _ string) (*c
 	return nil, nil
 }
 
-func (s *stubVertexClient) ListDisks(_ context.Context, _ string, _ string) ([]*compute.Disk, error) {
+func (s *stubVertexClient) ListDisksAggregated(_ context.Context, _ string) (*client.ZonalList[*compute.Disk], error) {
 	return nil, nil
 }
 

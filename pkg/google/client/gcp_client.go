@@ -126,16 +126,16 @@ func (c *GCPClient) GetRegions(projectId string) ([]*computev1.Region, error) {
 	return c.compute.getRegions(projectId)
 }
 
-func (c *GCPClient) ListInstancesInZone(projectId, zone string) ([]*MachineSpec, error) {
-	return c.compute.listInstancesInZone(projectId, zone)
+func (c *GCPClient) ListInstancesAggregated(ctx context.Context, projectId string) (*ZonalList[*MachineSpec], error) {
+	return c.compute.listInstancesAggregated(ctx, projectId)
 }
 
 func (c *GCPClient) GetMachineType(ctx context.Context, projectId, zone, machineType string) (*computev1.MachineType, error) {
 	return c.compute.getMachineType(ctx, projectId, zone, machineType)
 }
 
-func (c *GCPClient) ListDisks(ctx context.Context, projectId string, zone string) ([]*computev1.Disk, error) {
-	return c.compute.listDisks(ctx, projectId, zone)
+func (c *GCPClient) ListDisksAggregated(ctx context.Context, projectId string) (*ZonalList[*computev1.Disk], error) {
+	return c.compute.listDisksAggregated(ctx, projectId)
 }
 
 func (c *GCPClient) ListForwardingRules(ctx context.Context, projectId string, region string) ([]*computev1.ForwardingRule, error) {
