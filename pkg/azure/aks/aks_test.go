@@ -166,98 +166,31 @@ func TestCollect(t *testing.T) {
 
 func TestGetMachinePrices(t *testing.T) {
 	testTable := map[string]struct {
-		machineStore *MachineStore
+		vmInfo       *VirtualMachineInfo
 		vmPriceStore *VMPriceStore
 
-		vmId           string
 		expectedErr    error
 		expectedPrices *MachineSku
 	}{
-		"nil machine store": {
-			machineStore: &MachineStore{machineMapLock: &sync.RWMutex{}, logger: aksTestLogger},
-			vmPriceStore: &VMPriceStore{
-				logger:        aksTestLogger,
-				regionMapLock: &sync.RWMutex{},
-				RegionMap: map[string]PriceByPriority{
-					"centralus": {
-						OnDemand: {
-							Linux: {
-								"Standard_D4s_v3": {
-									RetailPrice: 0.1,
-								},
-							},
-						},
-					},
-				},
-			},
-
-			vmId:           "vmId",
-			expectedErr:    ErrMachineNotFound,
-			expectedPrices: nil,
-		},
-
-		"machine store missing ID": {
-			machineStore: &MachineStore{
-				logger:         aksTestLogger,
-				machineMapLock: &sync.RWMutex{},
-				MachineMap: map[string]*VirtualMachineInfo{
-					"vmWrongId": {},
-				},
-			},
-			vmPriceStore: &VMPriceStore{
-				logger:        aksTestLogger,
-				regionMapLock: &sync.RWMutex{},
-				RegionMap: map[string]PriceByPriority{
-					"centralus": {
-						OnDemand: {
-							Linux: {
-								"Standard_D4s_v3": {
-									RetailPrice: 0.1,
-								},
-							},
-						},
-					},
-				},
-			},
-
-			vmId:           "vmId",
-			expectedErr:    ErrMachineNotFound,
-			expectedPrices: nil,
-		},
-
 		"nil vm passed to VM price store": {
-			machineStore: &MachineStore{
-				logger:         aksTestLogger,
-				machineMapLock: &sync.RWMutex{},
-				MachineMap: map[string]*VirtualMachineInfo{
-					"vmId": nil,
-				},
-			},
 			vmPriceStore: &VMPriceStore{
 				logger:        aksTestLogger,
 				regionMapLock: &sync.RWMutex{},
 				RegionMap:     map[string]PriceByPriority{},
 			},
 
-			vmId:           "vmId",
 			expectedErr:    ErrPriceInformationNotFound,
 			expectedPrices: nil,
 		},
 
 		"VM price store wrong region": {
-			machineStore: &MachineStore{
-				logger:         aksTestLogger,
-				machineMapLock: &sync.RWMutex{},
-				MachineMap: map[string]*VirtualMachineInfo{
-					"vmId": {
-						Name:            "vmId",
-						Id:              "vmId",
-						Region:          "centralus",
-						MachineTypeSku:  "Standard_D4s_v3",
-						OperatingSystem: Linux,
-						Priority:        OnDemand,
-					},
-				},
+			vmInfo: &VirtualMachineInfo{
+				Name:            "vmId",
+				Id:              "vmId",
+				Region:          "centralus",
+				MachineTypeSku:  "Standard_D4s_v3",
+				OperatingSystem: Linux,
+				Priority:        OnDemand,
 			},
 			vmPriceStore: &VMPriceStore{
 				logger:        aksTestLogger,
@@ -275,25 +208,18 @@ func TestGetMachinePrices(t *testing.T) {
 				},
 			},
 
-			vmId:           "vmId",
 			expectedErr:    ErrPriceInformationNotFound,
 			expectedPrices: nil,
 		},
 
 		"base case": {
-			machineStore: &MachineStore{
-				logger:         aksTestLogger,
-				machineMapLock: &sync.RWMutex{},
-				MachineMap: map[string]*VirtualMachineInfo{
-					"vmId": {
-						Name:            "vmId",
-						Id:              "vmId",
-						Region:          "centralus",
-						MachineTypeSku:  "Standard_D4s_v3",
-						OperatingSystem: Linux,
-						Priority:        OnDemand,
-					},
-				},
+			vmInfo: &VirtualMachineInfo{
+				Name:            "vmId",
+				Id:              "vmId",
+				Region:          "centralus",
+				MachineTypeSku:  "Standard_D4s_v3",
+				OperatingSystem: Linux,
+				Priority:        OnDemand,
 			},
 			vmPriceStore: &VMPriceStore{
 				logger:        aksTestLogger,
@@ -315,7 +241,6 @@ func TestGetMachinePrices(t *testing.T) {
 				},
 			},
 
-			vmId:        "vmId",
 			expectedErr: nil,
 			expectedPrices: &MachineSku{
 				RetailPrice: 0.1,
@@ -329,11 +254,9 @@ func TestGetMachinePrices(t *testing.T) {
 
 	for name, tc := range testTable {
 		t.Run(name, func(t *testing.T) {
-			fakeAksCollector := &Collector{}
-			fakeAksCollector.MachineStore = tc.machineStore
-			fakeAksCollector.VMPriceStore = tc.vmPriceStore
+			fakeAksCollector := &Collector{VMPriceStore: tc.vmPriceStore}
 
-			prices, err := fakeAksCollector.getMachinePrices(t.Context(), tc.vmId)
+			prices, err := fakeAksCollector.getMachinePrices(t.Context(), tc.vmInfo)
 			if tc.expectedErr != nil {
 				assert.ErrorIs(t, err, tc.expectedErr)
 			}
