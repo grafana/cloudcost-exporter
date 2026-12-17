@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ const (
 	ConcurrentGoroutineLimit = 10
 
 	machineRefreshInterval = 5 * time.Minute
+	machineRefreshTimeout  = 4 * time.Minute
 )
 
 var (
@@ -67,11 +69,10 @@ type MachineStore struct {
 
 	azClientWrapper client.AzureClient
 
-	MachineSizeMap     map[string]map[string]*armcompute.VirtualMachineSize
-	machineSizeMapLock *sync.RWMutex
-
+	MachineSizeMap map[string]map[string]*armcompute.VirtualMachineSize
 	MachineMap     map[string]*VirtualMachineInfo
 	machineMapLock *sync.RWMutex
+	refreshLock    sync.Mutex
 
 	initialPopulationOnce sync.Once
 	initialPopulation     chan struct{}
@@ -85,9 +86,7 @@ func NewMachineStore(parentCtx context.Context, parentLogger *slog.Logger, azCli
 
 		azClientWrapper: azClientWrapper,
 
-		MachineSizeMap:     make(map[string]map[string]*armcompute.VirtualMachineSize),
-		machineSizeMapLock: &sync.RWMutex{},
-
+		MachineSizeMap: make(map[string]map[string]*armcompute.VirtualMachineSize),
 		MachineMap:     make(map[string]*VirtualMachineInfo),
 		machineMapLock: &sync.RWMutex{},
 
@@ -104,21 +103,8 @@ func (m *MachineStore) Done() <-chan struct{} {
 	return m.initialPopulation
 }
 
-func (m *MachineStore) getVmInfoByVmId(vmId string) (*VirtualMachineInfo, error) {
-	m.machineMapLock.RLock()
-	defer m.machineMapLock.RUnlock()
-
-	if _, ok := m.MachineMap[vmId]; !ok {
-		return nil, ErrMachineNotFound
-	}
-	return m.MachineMap[vmId], nil
-}
-
-func (m *MachineStore) getVmInfoFromVmss(ctx context.Context, rgName, vmssName, cluster string, priority MachinePriority, osInfo MachineOperatingSystem) (map[string]*VirtualMachineInfo, error) {
+func (m *MachineStore) getVmInfoFromVmss(ctx context.Context, rgName, vmssName, cluster string, priority MachinePriority, osInfo MachineOperatingSystem, machineSizes map[string]map[string]*armcompute.VirtualMachineSize) (map[string]*VirtualMachineInfo, error) {
 	vmInfo := make(map[string]*VirtualMachineInfo)
-
-	m.machineSizeMapLock.RLock()
-	defer m.machineSizeMapLock.RUnlock()
 
 	vmsInVmssList, err := m.azClientWrapper.ListVirtualMachineScaleSetsOwnedVms(ctx, rgName, vmssName)
 	if err != nil {
@@ -159,7 +145,7 @@ func (m *MachineStore) getVmInfoFromVmss(ctx context.Context, rgName, vmssName, 
 		}
 		vmId := to.String(v.Properties.VMID)
 
-		vmSizeInfo, ok := m.MachineSizeMap[vmRegion][vmSku]
+		vmSizeInfo, ok := machineSizes[vmRegion][vmSku]
 		if !ok {
 			m.logger.LogAttrs(ctx, slog.LevelDebug, "no VM sizing info found",
 				slog.String("machineName", vmName),
@@ -240,36 +226,32 @@ func (m *MachineStore) getClustersInSubscription(ctx context.Context) ([]*armcon
 	return clusterList, nil
 }
 
-func (m *MachineStore) getMachineTypesByLocation(ctx context.Context, location string) error {
+func (m *MachineStore) getMachineTypesByLocation(ctx context.Context, location string) (map[string]*armcompute.VirtualMachineSize, error) {
 	m.logger.LogAttrs(ctx, slog.LevelInfo, "fetching machine types in location", slog.String("location", location))
 
 	machineSizeList, err := m.azClientWrapper.ListMachineTypesByLocation(ctx, location)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	m.machineSizeMapLock.Lock()
-	defer m.machineSizeMapLock.Unlock()
-
-	clear(m.MachineSizeMap[location])
-	m.MachineSizeMap[location] = make(map[string]*armcompute.VirtualMachineSize)
+	machineSizes := make(map[string]*armcompute.VirtualMachineSize, len(machineSizeList))
 
 	for _, v := range machineSizeList {
 		sizeId := to.String(v.Name)
 
-		m.MachineSizeMap[location][sizeId] = v
+		machineSizes[sizeId] = v
 		m.logger.LogAttrs(ctx, slog.LevelDebug, "found machine size",
 			slog.String("machineSizeMapRegion", location),
 			slog.String("sizeId", sizeId),
 		)
 	}
 
-	return nil
+	return machineSizes, nil
 }
 
 func (m *MachineStore) GetRegions() []string {
-	m.machineSizeMapLock.RLock()
-	defer m.machineSizeMapLock.RUnlock()
+	m.machineMapLock.RLock()
+	defer m.machineMapLock.RUnlock()
 	regions := make([]string, 0, len(m.MachineSizeMap))
 	for region := range m.MachineSizeMap {
 		regions = append(regions, region)
@@ -290,6 +272,14 @@ func (m *MachineStore) GetListOfVmsForSubscription() []*VirtualMachineInfo {
 }
 
 func (m *MachineStore) PopulateMachineStore(ctx context.Context) {
+	if !m.refreshLock.TryLock() {
+		return
+	}
+	defer m.refreshLock.Unlock()
+
+	ctx, cancel := context.WithTimeout(ctx, machineRefreshTimeout)
+	defer cancel()
+
 	defer m.initialPopulationOnce.Do(func() {
 		if m.initialPopulation != nil {
 			close(m.initialPopulation)
@@ -300,6 +290,7 @@ func (m *MachineStore) PopulateMachineStore(ctx context.Context) {
 
 	clusterList, err := m.getClustersInSubscription(ctx)
 	if err != nil {
+		m.logger.LogAttrs(ctx, slog.LevelError, "error listing AKS clusters", slog.String("err", err.Error()))
 		return
 	}
 
@@ -308,18 +299,8 @@ func (m *MachineStore) PopulateMachineStore(ctx context.Context) {
 		locationSet[to.String(c.Location)] = true
 	}
 
-	m.machineMapLock.Lock()
-	defer m.machineMapLock.Unlock()
-	clear(m.MachineMap)
-
-	m.machineSizeMapLock.Lock()
-	clear(m.MachineSizeMap)
-	// Note that this needs to be immediately unlocked because it will be re-locked
-	// and repopulated below
-	m.machineSizeMapLock.Unlock()
-
-	vmInfoMap := make(map[string]*VirtualMachineInfo)
-	vmInfoLock := sync.Mutex{}
+	machineSizes := make(map[string]map[string]*armcompute.VirtualMachineSize, len(locationSet))
+	var refreshMapLock sync.Mutex
 
 	machineSizesEg, nestedCtx := errgroup.WithContext(ctx)
 	machineSizesEg.SetLimit(ConcurrentGoroutineLimit)
@@ -327,7 +308,14 @@ func (m *MachineStore) PopulateMachineStore(ctx context.Context) {
 	// Populate Machine Types
 	for location := range locationSet {
 		machineSizesEg.Go(func() error {
-			return m.getMachineTypesByLocation(nestedCtx, location)
+			sizes, err := m.getMachineTypesByLocation(nestedCtx, location)
+			if err != nil {
+				return err
+			}
+			refreshMapLock.Lock()
+			machineSizes[location] = sizes
+			refreshMapLock.Unlock()
+			return nil
 		})
 	}
 
@@ -337,11 +325,18 @@ func (m *MachineStore) PopulateMachineStore(ctx context.Context) {
 		return
 	}
 
-	machineInstancesEg, nestedCtx := errgroup.WithContext(ctx)
-	machineInstancesEg.SetLimit(ConcurrentGoroutineLimit)
+	// Give pricing its first region list even if VM discovery fails.
+	m.machineMapLock.Lock()
+	if len(m.MachineSizeMap) == 0 {
+		m.MachineSizeMap = machineSizes
+	}
+	m.machineMapLock.Unlock()
 
-	// Populate Machines
-	for _, cluster := range clusterList {
+	vmssMaps := make([]map[string]*armcompute.VirtualMachineScaleSet, len(clusterList))
+	vmssGroup, vmssCtx := errgroup.WithContext(ctx)
+	vmssGroup.SetLimit(ConcurrentGoroutineLimit)
+
+	for i, cluster := range clusterList {
 		clusterName := to.String(cluster.Name)
 		rgName := to.String(cluster.Properties.NodeResourceGroup)
 
@@ -355,46 +350,55 @@ func (m *MachineStore) PopulateMachineStore(ctx context.Context) {
 			continue
 		}
 
-		machineInstancesEg.Go(func() error {
-			vmssMap, err := m.getVMSSInfoFromResourceGroup(nestedCtx, rgName, clusterName)
-			if err != nil {
-				return err
-			}
-
-			for vmssName, vmssInfo := range vmssMap {
-				machineInstancesEg.Go(func() error {
-					vmssPriority := getMachineScaleSetPriority(vmssInfo)
-					vmssOperatingSystem := getMachineScaleSetOperatingSystem(vmssInfo)
-					if err != nil {
-						return err
-					}
-
-					vmssVmInfo, err := m.getVmInfoFromVmss(nestedCtx, rgName, vmssName, clusterName, vmssPriority, vmssOperatingSystem)
-					if err != nil {
-						return err
-					}
-
-					vmInfoLock.Lock()
-					for vmName, vmInfo := range vmssVmInfo {
-						vmInfoMap[vmName] = vmInfo
-					}
-					vmInfoLock.Unlock()
-					return nil
-				})
-			}
-			return nil
+		vmssGroup.Go(func() error {
+			vmssMap, err := m.getVMSSInfoFromResourceGroup(vmssCtx, rgName, clusterName)
+			vmssMaps[i] = vmssMap
+			return err
 		})
 	}
+	if err := vmssGroup.Wait(); err != nil {
+		m.logger.LogAttrs(ctx, slog.LevelError, "error listing AKS scale sets", slog.String("err", err.Error()))
+		return
+	}
 
+	// List scale sets and VMs in separate groups so workers never wait for slots in their own group.
+	vmInfoMap := make(map[string]*VirtualMachineInfo)
+	machineInstancesEg, machineInstancesCtx := errgroup.WithContext(ctx)
+	machineInstancesEg.SetLimit(ConcurrentGoroutineLimit)
+	for i, vmssMap := range vmssMaps {
+		cluster := clusterList[i]
+		for vmssName, vmssInfo := range vmssMap {
+			machineInstancesEg.Go(func() error {
+				vmssVmInfo, err := m.getVmInfoFromVmss(
+					machineInstancesCtx, to.String(cluster.Properties.NodeResourceGroup), vmssName, to.String(cluster.Name),
+					getMachineScaleSetPriority(vmssInfo), getMachineScaleSetOperatingSystem(vmssInfo), machineSizes,
+				)
+				if err != nil {
+					return err
+				}
+
+				refreshMapLock.Lock()
+				maps.Copy(vmInfoMap, vmssVmInfo)
+				refreshMapLock.Unlock()
+				return nil
+			})
+		}
+	}
 	err = machineInstancesEg.Wait()
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		m.logger.LogAttrs(ctx, slog.LevelError, "Error populating Machine Store", slog.String("err", err.Error()))
 		return
 	}
 
+	m.machineMapLock.Lock()
+	m.MachineSizeMap = machineSizes
 	m.MachineMap = vmInfoMap
+	m.machineMapLock.Unlock()
 	m.logger.LogAttrs(ctx, slog.LevelInfo, "machine store populated",
-		slog.Int("numOfMachines", len(m.MachineMap)),
+		slog.Int("numOfMachines", len(vmInfoMap)),
 		slog.Int("numOfClusters", len(clusterList)),
 	)
 }
