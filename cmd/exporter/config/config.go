@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"log/slog"
 	"time"
 )
@@ -56,4 +57,13 @@ type Config struct {
 	}
 
 	Logger *slog.Logger
+}
+
+// Validate reports configuration values that would make the exporter panic or misbehave at runtime.
+func (c *Config) Validate() error {
+	// The collectors create time.Tickers from this value, which panic when it is not positive.
+	if c.Collector.ScrapeInterval <= 0 {
+		return fmt.Errorf("-scrape-interval must be greater than 0, got %s", c.Collector.ScrapeInterval)
+	}
+	return nil
 }
