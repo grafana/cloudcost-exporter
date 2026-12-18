@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"google.golang.org/api/compute/v1"
+	"google.golang.org/api/googleapi"
 )
 
 // ErrListInstances wraps failures of the aggregated instance list call.
@@ -103,13 +104,26 @@ func (l *ZonalList[T]) finish() *ZonalList[T] {
 	return l
 }
 
+// partialSuccess asks the API to return the zones it can read and list the
+// others under Unreachables, instead of failing the whole aggregated call. The
+// generated v1 client has no setter for returnPartialSuccess, so it is sent as
+// a raw query parameter.
+var partialSuccess = googleapi.QueryParameter("returnPartialSuccess", "true")
+
 // listInstancesAggregated lists every instance of a project with one paginated
-// call instead of one call per zone.
+// call instead of one call per zone. Partial success is requested so one
+// unreachable zone is reported in Unreachable and the other zones are kept,
+// like the previous per-zone listing did.
 func (c *Compute) listInstancesAggregated(ctx context.Context, project string) (*ZonalList[*MachineSpec], error) {
 	result := newZonalList[*MachineSpec]()
-	err := c.computeService.Instances.AggregatedList(project).Pages(ctx, func(page *compute.InstanceAggregatedList) error {
+	call := c.computeService.Instances.AggregatedList(project).Context(ctx)
+	for {
+		page, err := call.Do(partialSuccess)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s", ErrListInstances, err.Error())
+		}
 		if page == nil {
-			return nil
+			break
 		}
 		for _, scope := range page.Unreachables {
 			result.addUnreachable(scope)
@@ -132,10 +146,10 @@ func (c *Compute) listInstancesAggregated(ctx context.Context, project string) (
 			}
 			result.ByZone[zone] = specs
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s", ErrListInstances, err.Error())
+		if page.NextPageToken == "" {
+			break
+		}
+		call.PageToken(page.NextPageToken)
 	}
 	return result.finish(), nil
 }
@@ -161,11 +175,17 @@ func (c *Compute) getMachineType(ctx context.Context, project, zone, machineType
 // listDisksAggregated lists every zonal disk of a project with one paginated
 // call instead of one call per zone. Regional disks are not returned: they are
 // reported under region scopes, which this exporter has never collected.
+// Partial success is requested so one unreachable zone does not fail the call.
 func (c *Compute) listDisksAggregated(ctx context.Context, project string) (*ZonalList[*compute.Disk], error) {
 	result := newZonalList[*compute.Disk]()
-	err := c.computeService.Disks.AggregatedList(project).Pages(ctx, func(page *compute.DiskAggregatedList) error {
+	call := c.computeService.Disks.AggregatedList(project).Context(ctx)
+	for {
+		page, err := call.Do(partialSuccess)
+		if err != nil {
+			return nil, err
+		}
 		if page == nil {
-			return nil
+			break
 		}
 		for _, scope := range page.Unreachables {
 			result.addUnreachable(scope)
@@ -181,10 +201,10 @@ func (c *Compute) listDisksAggregated(ctx context.Context, project string) (*Zon
 			}
 			result.ByZone[zone] = append(result.ByZone[zone], scoped.Disks...)
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		if page.NextPageToken == "" {
+			break
+		}
+		call.PageToken(page.NextPageToken)
 	}
 	return result.finish(), nil
 }

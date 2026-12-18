@@ -131,6 +131,7 @@ func TestCompute_ListInstancesAggregated(t *testing.T) {
 	t.Run("groups instances by zone and keeps empty zones", func(t *testing.T) {
 		c := newAggregatedTestCompute(t, func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, "/projects/p/aggregated/instances", r.URL.Path)
+			assert.Equal(t, "true", r.URL.Query().Get("returnPartialSuccess"), "one unreachable zone must not fail the whole listing")
 			_ = json.NewEncoder(w).Encode(&compute.InstanceAggregatedList{Items: map[string]compute.InstancesScopedList{
 				"zones/us-central1-a": {Instances: []*compute.Instance{testInstance("a1", "us-central1-a"), testInstance("a2", "us-central1-a")}},
 				"zones/us-central1-b": {Warning: &compute.InstancesScopedListWarning{Code: "NO_RESULTS_ON_PAGE"}},
@@ -210,6 +211,7 @@ func TestCompute_ListDisksAggregated(t *testing.T) {
 	t.Run("collects zonal disks and ignores regional scopes", func(t *testing.T) {
 		c := newAggregatedTestCompute(t, func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, "/projects/p/aggregated/disks", r.URL.Path)
+			assert.Equal(t, "true", r.URL.Query().Get("returnPartialSuccess"), "one unreachable zone must not fail the whole listing")
 			_ = json.NewEncoder(w).Encode(&compute.DiskAggregatedList{Items: map[string]compute.DisksScopedList{
 				"zones/us-central1-a": {Disks: []*compute.Disk{{Name: "d1"}, {Name: "d2"}}},
 				"zones/us-central1-b": {Warning: &compute.DisksScopedListWarning{Code: "NO_RESULTS_ON_PAGE"}},
