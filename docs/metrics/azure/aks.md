@@ -2,6 +2,9 @@
 
 ## Compute Metrics
 
+The collector refreshes the Azure VM inventory every five minutes. Each refresh has a four-minute deadline.
+Scrapes use the last successful inventory while a refresh runs or after a refresh fails.
+
 | Metric Name                                          | Metric Type | Description                                                            | Labels                                                                                                                                                                                                                                                                                                                                                                                                          |
 |------------------------------------------------------|-------------|------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | cloudcost_azure_aks_instance_total_usd_per_hour      | Gauge       | The total cost of an Azure VM used in an AKS cluster in USD/h          | `cluster_name` = &lt;name of the cluster the instance is associated with&gt; <br/>`instance`=&lt;name of the compute instance&gt;<br/>`region`=&lt;Azure region of the compute instance&gt;<br/>`family`=&lt;broader compute family (General Purpose, Compute Optimized, Memory Optimized, ...) &gt;<br/>`machine_type`=&lt;specific machine type, e.g.: Standard_D4s_v3&gt;<br/>`price_tier`=&lt;spot\|ondemand&gt;<br/>`operating_system`=&lt;Windows\|Linux&gt; |

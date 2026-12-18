@@ -1,12 +1,14 @@
 package aks
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"os"
-	"reflect"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/compute/armcompute/v8"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/containerservice/armcontainerservice/v9"
@@ -31,9 +33,7 @@ func TestPopulateMachineStore(t *testing.T) {
 
 			azClientWrapper: cli,
 
-			MachineSizeMap:     make(map[string]map[string]*armcompute.VirtualMachineSize),
-			machineSizeMapLock: &sync.RWMutex{},
-
+			MachineSizeMap: make(map[string]map[string]*armcompute.VirtualMachineSize),
 			MachineMap:     make(map[string]*VirtualMachineInfo),
 			machineMapLock: &sync.RWMutex{},
 		}
@@ -293,6 +293,10 @@ func TestPopulateMachineStore(t *testing.T) {
 			azClientWrapper := mock_client.NewMockAzureClient(ctrl)
 
 			ms := newFakeMachineStore(t, azClientWrapper)
+			if name == "base case" {
+				ms.MachineMap["old-vm"] = &VirtualMachineInfo{Id: "old-vm"}
+				ms.MachineSizeMap["westus"] = nil
+			}
 
 			azClientWrapper.EXPECT().ListClustersInSubscription(gomock.Any()).AnyTimes().Return(tc.listClustersReturn, tc.listClustersExpectedError)
 			azClientWrapper.EXPECT().ListMachineTypesByLocation(gomock.Any(), gomock.Any()).AnyTimes().Return(tc.listMachineTypesReturn, tc.listMachineTypesExpectedError)
@@ -301,13 +305,74 @@ func TestPopulateMachineStore(t *testing.T) {
 
 			ms.PopulateMachineStore(t.Context())
 
-			machineMapEq := reflect.DeepEqual(tc.expectedMachineMap, ms.MachineMap)
-			machineSizeMapEq := reflect.DeepEqual(tc.expectedMachineSizesMap, ms.MachineSizeMap)
-			assert.True(t, machineMapEq)
-			assert.True(t, machineSizeMapEq)
+			assert.Equal(t, tc.expectedMachineMap, ms.MachineMap)
+			assert.Equal(t, tc.expectedMachineSizesMap, ms.MachineSizeMap)
 		})
 	}
 
+}
+
+func TestPopulateMachineStoreKeepsInventoryOnTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		azureClient := mock_client.NewMockAzureClient(gomock.NewController(t))
+		previousVM := &VirtualMachineInfo{Id: "old-vm", Region: "westus"}
+		store := &MachineStore{
+			logger:            machineStoreTestLogger,
+			azClientWrapper:   azureClient,
+			MachineMap:        map[string]*VirtualMachineInfo{previousVM.Id: previousVM},
+			MachineSizeMap:    map[string]map[string]*armcompute.VirtualMachineSize{"westus": {}},
+			machineMapLock:    &sync.RWMutex{},
+			initialPopulation: make(chan struct{}),
+		}
+
+		clusters := make([]*armcontainerservice.ManagedCluster, ConcurrentGoroutineLimit)
+		for i := range clusters {
+			clusters[i] = &armcontainerservice.ManagedCluster{
+				Name:       to.StringPtr("cluster"),
+				Location:   to.StringPtr("centralus"),
+				Properties: &armcontainerservice.ManagedClusterProperties{NodeResourceGroup: to.StringPtr("rg")},
+			}
+		}
+		scaleSet := &armcompute.VirtualMachineScaleSet{
+			Name: to.StringPtr("vmss"),
+			Properties: &armcompute.VirtualMachineScaleSetProperties{
+				VirtualMachineProfile: &armcompute.VirtualMachineScaleSetVMProfile{OSProfile: &armcompute.VirtualMachineScaleSetOSProfile{}},
+			},
+		}
+		listingScaleSets := make(chan struct{}, len(clusters))
+		releaseScaleSets := make(chan struct{})
+		listingVMs := make(chan struct{}, len(clusters))
+		azureClient.EXPECT().ListClustersInSubscription(gomock.Any()).Return(clusters, nil)
+		azureClient.EXPECT().ListMachineTypesByLocation(gomock.Any(), "centralus").Return(nil, nil)
+		azureClient.EXPECT().ListVirtualMachineScaleSetsFromResourceGroup(gomock.Any(), "rg").Times(len(clusters)).
+			DoAndReturn(func(context.Context, string) ([]*armcompute.VirtualMachineScaleSet, error) {
+				listingScaleSets <- struct{}{}
+				<-releaseScaleSets
+				return []*armcompute.VirtualMachineScaleSet{scaleSet}, nil
+			})
+		azureClient.EXPECT().ListVirtualMachineScaleSetsOwnedVms(gomock.Any(), "rg", "vmss").Times(len(clusters)).
+			DoAndReturn(func(ctx context.Context, _, _ string) ([]*armcompute.VirtualMachineScaleSetVM, error) {
+				listingVMs <- struct{}{}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			})
+
+		start := time.Now()
+		go store.PopulateMachineStore(t.Context())
+		synctest.Wait()
+		assert.Len(t, listingScaleSets, len(clusters))
+		assert.Equal(t, []*VirtualMachineInfo{previousVM}, store.GetListOfVmsForSubscription())
+		assert.Equal(t, []string{"westus"}, store.GetRegions())
+		store.PopulateMachineStore(t.Context())
+		close(releaseScaleSets)
+		synctest.Wait()
+		assert.Len(t, listingVMs, len(clusters))
+
+		<-store.Done()
+		assert.Equal(t, 4*time.Minute, time.Since(start))
+		assert.Equal(t, []*VirtualMachineInfo{previousVM}, store.GetListOfVmsForSubscription())
+		assert.Equal(t, []string{"westus"}, store.GetRegions())
+	})
 }
 
 func TestGetListOfVmsForSubscription(t *testing.T) {
@@ -340,49 +405,6 @@ func TestGetListOfVmsForSubscription(t *testing.T) {
 			}
 
 			assert.ElementsMatch(t, tc.expectedNames, vmNameList)
-		})
-	}
-}
-
-func TestGetVmInfoByName(t *testing.T) {
-	fakeMachineStore := &MachineStore{
-		MachineMap:     make(map[string]*VirtualMachineInfo),
-		machineMapLock: &sync.RWMutex{},
-	}
-
-	fakeMachineStore.MachineMap["vm1"] = &VirtualMachineInfo{}
-	fakeMachineStore.MachineMap["vm2"] = &VirtualMachineInfo{}
-
-	testTable := map[string]struct {
-		machineName string
-		expectedNil bool
-		expectedErr error
-	}{
-		"found machine": {
-			machineName: "vm1",
-			expectedNil: false,
-			expectedErr: nil,
-		},
-		"didnt find machine": {
-			machineName: "vm3",
-			expectedNil: true,
-			expectedErr: ErrMachineNotFound,
-		},
-	}
-
-	for name, tc := range testTable {
-		t.Run(name, func(t *testing.T) {
-			machine, err := fakeMachineStore.getVmInfoByVmId(tc.machineName)
-
-			if tc.expectedNil {
-				assert.Nil(t, machine)
-			} else {
-				assert.NotNil(t, machine)
-			}
-
-			if tc.expectedErr != nil {
-				assert.Equal(t, tc.expectedErr, err)
-			}
 		})
 	}
 }

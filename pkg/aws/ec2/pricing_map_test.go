@@ -222,6 +222,28 @@ func TestComputePricingMap_GenerateComputePricingMap(t *testing.T) {
 	}
 }
 
+// AWS Pricing API responses for gp3 in eu-south-2. Both products share
+// volumeApiName "gp3" and differ by usagetype.
+const (
+	euSouth2Gp3SingleAZ = `{"product":{"productFamily":"Storage","attributes":{"volumeType":"General Purpose","usagetype":"EUS2-EBS:VolumeUsage.gp3","storageMedia":"SSD-backed","regionCode":"eu-south-2","servicecode":"AmazonEC2","volumeApiName":"gp3","location":"Europe (Spain)"},"sku":"4STH5FTTSDG422F5"},"serviceCode":"AmazonEC2","terms":{"OnDemand":{"4STH5FTTSDG422F5.JRTCKXETXF":{"priceDimensions":{"4STH5FTTSDG422F5.JRTCKXETXF.6YS6EN2CT7":{"unit":"GB-Mo","endRange":"Inf","description":"$0.088 per GB-month of General Purpose (gp3) provisioned storage - Europe (Spain)","beginRange":"0","pricePerUnit":{"USD":"0.0880000000"}}},"sku":"4STH5FTTSDG422F5","offerTermCode":"JRTCKXETXF"}}}}`
+	euSouth2Gp3MultiAZ  = `{"product":{"productFamily":"Storage","attributes":{"volumeType":"General Purpose","usagetype":"EUS2-EBS:VolumeUsage.MULTI_AZ_1.gp3","storageMedia":"SSD-backed","regionCode":"eu-south-2","servicecode":"AmazonEC2","volumeApiName":"gp3","location":"Europe (Spain)"},"sku":"BSJQ4RKEU5KSRP4K"},"serviceCode":"AmazonEC2","terms":{"OnDemand":{"BSJQ4RKEU5KSRP4K.JRTCKXETXF":{"priceDimensions":{"BSJQ4RKEU5KSRP4K.JRTCKXETXF.6YS6EN2CT7":{"unit":"GB-Mo","endRange":"Inf","description":"$0.1760 per GB-month of General Purpose (gp3) with multi-az-1 configuration provisioned storage","beginRange":"0","pricePerUnit":{"USD":"0.1760000000"}}},"sku":"BSJQ4RKEU5KSRP4K","offerTermCode":"JRTCKXETXF"}}}}`
+)
+
+func TestIsMultiAZStorage(t *testing.T) {
+	tests := map[string]bool{
+		"EUS2-EBS:VolumeUsage.gp3":            false,
+		"EUS2-EBS:VolumeUsage.MULTI_AZ_1.gp3": true,
+		"EUS2-EBS:VolumeUsage.MULTI_AZ_1.io2": true,
+		"EUS2-EBS:VolumeUsage":                false,
+		"":                                    false,
+	}
+	for usageType, want := range tests {
+		t.Run(usageType, func(t *testing.T) {
+			assert.Equal(t, want, isMultiAZStorage(usageType))
+		})
+	}
+}
+
 func TestStoragePricingMap_GenerateStoragePricingMap(t *testing.T) {
 	tests := map[string]struct {
 		regions          []ec2Types.Region
@@ -247,6 +269,25 @@ func TestStoragePricingMap_GenerateStoragePricingMap(t *testing.T) {
 					},
 				},
 			},
+		},
+		"Ignores Multi-AZ price listed after the single-AZ price": {
+			regions: []ec2Types.Region{{RegionName: aws.String("eu-south-2")}},
+			prices:  []string{euSouth2Gp3SingleAZ, euSouth2Gp3MultiAZ},
+			expected: map[string]*StoragePricing{
+				"eu-south-2": {Storage: map[string]float64{"gp3": 0.088}},
+			},
+		},
+		"Ignores Multi-AZ price listed before the single-AZ price": {
+			regions: []ec2Types.Region{{RegionName: aws.String("eu-south-2")}},
+			prices:  []string{euSouth2Gp3MultiAZ, euSouth2Gp3SingleAZ},
+			expected: map[string]*StoragePricing{
+				"eu-south-2": {Storage: map[string]float64{"gp3": 0.088}},
+			},
+		},
+		"Omits volume type with only a Multi-AZ price": {
+			regions:  []ec2Types.Region{{RegionName: aws.String("eu-south-2")}},
+			prices:   []string{euSouth2Gp3MultiAZ},
+			expected: map[string]*StoragePricing{},
 		},
 		"Returns error when ListStoragePrices fails": {
 			regions:          []ec2Types.Region{{RegionName: aws.String("us-east-1")}},

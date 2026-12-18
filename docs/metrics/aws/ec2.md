@@ -22,6 +22,10 @@ There are a few assumptions that we're making specific to Grafana Labs:
 2. Only consider Linux based instances
 3. `cloudcost-exporter` emits the list price and does not take into account any discounts or savings plans
 
+### EBS volumes
+
+`cloudcost_aws_ec2_persistent_volume_usd_per_hour` uses the single-AZ provisioned storage price for the volume's `volumeApiName` (e.g. `gp3`). The Pricing API also lists Multi-AZ storage prices under the same `volumeApiName`, with a `usagetype` containing `MULTI_AZ` (e.g. `USE1-EBS:VolumeUsage.MULTI_AZ_1.gp3`). `DescribeVolumes` does not report whether a volume is Multi-AZ, so the exporter ignores these prices. Provisioned IOPS and throughput above the free baseline are not included.
+
 ### GPU instances
 
 For instances with accelerators, the total is split three ways instead of two: a fixed fraction (`gpuCostRatio`, currently `0.70`) is attributed to the GPUs, and the remainder is split across CPU and memory with the same family ratio used for non-GPU instances. The GPU count comes from the pricing product's `gpu` attribute.

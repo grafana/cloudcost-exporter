@@ -183,12 +183,7 @@ func New(ctx context.Context, cfg *Config, logger *slog.Logger, azClientWrapper 
 	}, nil
 }
 
-func (c *Collector) getMachinePrices(ctx context.Context, vmId string) (*MachineSku, error) {
-	vmInfo, err := c.MachineStore.getVmInfoByVmId(vmId)
-	if err != nil {
-		return nil, err
-	}
-
+func (c *Collector) getMachinePrices(ctx context.Context, vmInfo *VirtualMachineInfo) (*MachineSku, error) {
 	prices, err := c.VMPriceStore.getPriceInfoFromVmInfo(ctx, vmInfo)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", err, ErrVmPriceRetrievalFailure)
@@ -208,11 +203,10 @@ func (c *Collector) Collect(ctx context.Context, ch chan<- prometheus.Metric) er
 	select {
 	case <-c.VMPriceStore.Done():
 		for _, vmInfo := range machineList {
-			vmId := vmInfo.Id
-			price, err := c.getMachinePrices(ctx, vmId)
+			price, err := c.getMachinePrices(ctx, vmInfo)
 			if err != nil {
 				c.logger.LogAttrs(ctx, slog.LevelWarn, "failed to get machine pricing, skipping VM metric",
-					slog.String("vmId", vmId),
+					slog.String("vmId", vmInfo.Id),
 					slog.String("region", vmInfo.Region),
 					slog.String("error", err.Error()))
 				continue
