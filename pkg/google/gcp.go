@@ -115,10 +115,11 @@ type Config struct {
 	ScrapeInterval       time.Duration
 	DefaultDiscount      int
 	CollectorTimeout     time.Duration
-	// GKEZoneConcurrency caps zone-level goroutines per project during a GKE scrape.
+	// GKEZoneConcurrency caps the projects a GKE store populate queries in parallel.
 	// Zero or negative values fall back to gke.DefaultZoneCollectConcurrency.
 	GKEZoneConcurrency int
-	// GCEZoneConcurrency caps zone-level goroutines per project during a GCE scrape.
+	// GCEZoneConcurrency caps the projects a GCE node store populate queries in
+	// parallel, and the zone-level machine type lookups.
 	// Zero or negative values fall back to gke.DefaultZoneCollectConcurrency.
 	GCEZoneConcurrency int
 	// VertexFamilyFilter is a regex matched against the Vertex model family label; only matching

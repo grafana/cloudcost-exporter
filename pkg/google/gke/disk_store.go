@@ -32,7 +32,7 @@ type DiskStore struct {
 }
 
 // NewDiskStore returns a DiskStore that refreshes disk inventory in the
-// background. concurrency caps in-flight zone-level calls per populate;
+// background. concurrency caps in-flight per-project calls per populate;
 // zero or negative values fall back to DefaultZoneCollectConcurrency.
 func NewDiskStore(ctx context.Context, logger *slog.Logger, gcpClient client.Client, projects []string, concurrency int, populateErrors *prometheus.CounterVec) *DiskStore {
 	if concurrency <= 0 {
@@ -87,12 +87,11 @@ func (ds *DiskStore) Populate(ctx context.Context) {
 		close(ds.initialPopulation)
 	})
 
+	// One aggregated list call per project replaces the former zone listing
+	// and per-zone disk listing, so the work is capped per project.
 	var eg errgroup.Group
 	eg.SetLimit(ds.concurrency)
 
-	// Phase 1: resolve zones for every project in parallel.
-	var mu sync.Mutex
-	zonesByProject := make(map[string][]string)
 	for _, project := range ds.projects {
 		if ctx.Err() != nil {
 			break
@@ -101,59 +100,41 @@ func (ds *DiskStore) Populate(ctx context.Context) {
 			if ctx.Err() != nil {
 				return nil
 			}
-			zones, err := ds.gcpClient.GetZones(project)
+			listed, err := ds.gcpClient.ListDisksAggregated(ctx, project)
 			if err != nil {
-				ds.logger.LogAttrs(ctx, slog.LevelError, "failed to get zones",
+				ds.logger.LogAttrs(ctx, slog.LevelError, "failed to list disks",
 					slog.String("project", project),
 					slog.String("error", err.Error()))
-				ds.populateErrors.WithLabelValues("disks", project, "get_zones").Inc()
-				return nil // log and continue; don't drop sibling projects
+				ds.populateErrors.WithLabelValues("disks", project, "list_disks").Inc()
+				return nil // log and continue; keep the cache and don't drop sibling projects
 			}
-			names := make([]string, len(zones))
-			for i, zone := range zones {
-				names[i] = zone.Name
+			// An unreachable zone is missing from the result, so its cache entry
+			// is left as it was until a later populate can read it.
+			for _, zone := range listed.Unreachable {
+				ds.logger.LogAttrs(ctx, slog.LevelError, "failed to list disks in zone",
+					slog.String("project", project),
+					slog.String("zone", zone),
+					slog.String("error", "zone unreachable"))
+				ds.populateErrors.WithLabelValues("disks", project, "list_disks").Inc()
 			}
-			mu.Lock()
-			zonesByProject[project] = names
-			mu.Unlock()
-			return nil
-		})
-	}
-	eg.Wait() // errors are swallowed by design
-
-	// Phase 2: list disks for every (project, zone) in parallel under the
-	// same global concurrency limit.
-	for project, zones := range zonesByProject {
-		for _, zone := range zones {
-			if ctx.Err() != nil {
-				break
-			}
-			eg.Go(func() error {
-				if ctx.Err() != nil {
-					return nil
-				}
-				results, err := ds.gcpClient.ListDisks(ctx, project, zone)
-				if err != nil {
-					ds.logger.LogAttrs(ctx, slog.LevelError, "failed to list disks in zone",
-						slog.String("project", project),
-						slog.String("zone", zone),
-						slog.String("error", err.Error()))
-					ds.populateErrors.WithLabelValues("disks", project, "list_disks").Inc()
-					return nil // log and continue; don't abort sibling zones
-				}
+			byZone := make(map[string][]*Disk, len(listed.ByZone))
+			for zone, results := range listed.ByZone {
 				zonedDisks := make([]*Disk, 0, len(results))
 				for _, raw := range results {
 					zonedDisks = append(zonedDisks, NewDisk(raw, project))
 				}
-				ds.mu.Lock()
-				if ds.disks[project] == nil {
-					ds.disks[project] = make(map[string][]*Disk)
-				}
+				byZone[zone] = zonedDisks
+			}
+			ds.mu.Lock()
+			if ds.disks[project] == nil {
+				ds.disks[project] = make(map[string][]*Disk)
+			}
+			for zone, zonedDisks := range byZone {
 				ds.disks[project][zone] = zonedDisks
-				ds.mu.Unlock()
-				return nil
-			})
-		}
+			}
+			ds.mu.Unlock()
+			return nil
+		})
 	}
 	eg.Wait()
 }

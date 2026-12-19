@@ -57,7 +57,8 @@ var (
 type Config struct {
 	Projects       string
 	ScrapeInterval time.Duration
-	// ZoneConcurrency caps zone-level goroutines per project during a scrape.
+	// ZoneConcurrency caps the projects a node store populate queries in parallel,
+	// and the zone-level machine type lookups.
 	// Falls back to gke.DefaultZoneCollectConcurrency.
 	ZoneConcurrency int
 }

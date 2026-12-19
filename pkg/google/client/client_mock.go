@@ -69,16 +69,16 @@ func (c *Mock) GetZones(projectId string) ([]*compute.Zone, error) {
 	return c.compute.getZones(projectId)
 }
 
-func (c *Mock) ListInstancesInZone(projectId, zone string) ([]*MachineSpec, error) {
-	return c.compute.listInstancesInZone(projectId, zone)
+func (c *Mock) ListInstancesAggregated(ctx context.Context, projectId string) (*ZonalList[*MachineSpec], error) {
+	return c.compute.listInstancesAggregated(ctx, projectId)
 }
 
 func (c *Mock) GetMachineType(ctx context.Context, projectId, zone, machineType string) (*compute.MachineType, error) {
 	return c.compute.getMachineType(ctx, projectId, zone, machineType)
 }
 
-func (c *Mock) ListDisks(ctx context.Context, projectId string, zone string) ([]*compute.Disk, error) {
-	return c.compute.listDisks(ctx, projectId, zone)
+func (c *Mock) ListDisksAggregated(ctx context.Context, projectId string) (*ZonalList[*compute.Disk], error) {
+	return c.compute.listDisksAggregated(ctx, projectId)
 }
 
 func (c *Mock) GetRegions(project string) ([]*compute.Region, error) {

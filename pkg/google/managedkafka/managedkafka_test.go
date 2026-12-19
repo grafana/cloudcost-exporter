@@ -314,7 +314,7 @@ func (s *stubClient) GetRegions(string) ([]*compute.Region, error) {
 	return nil, nil
 }
 
-func (s *stubClient) ListInstancesInZone(string, string) ([]*client.MachineSpec, error) {
+func (s *stubClient) ListInstancesAggregated(context.Context, string) (*client.ZonalList[*client.MachineSpec], error) {
 	return nil, nil
 }
 
@@ -322,7 +322,7 @@ func (s *stubClient) GetMachineType(context.Context, string, string, string) (*c
 	return nil, nil
 }
 
-func (s *stubClient) ListDisks(context.Context, string, string) ([]*compute.Disk, error) {
+func (s *stubClient) ListDisksAggregated(context.Context, string) (*client.ZonalList[*compute.Disk], error) {
 	return nil, nil
 }
 
