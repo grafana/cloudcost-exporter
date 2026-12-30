@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloudcost-Exporter Onboarding</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/home.css">
+</head>
+<body>
+<main>
+<h1>Cloudcost-Exporter Onboarding</h1>
+<p class="sub">Five short lessons for new contributors. About ten minutes each.</p>
+
+<p>cloudcost-exporter is a Prometheus exporter that publishes cloud pricing rates for AWS, GCP and Azure. It exports rates per instance, such as dollars per core hour. It does not export total spend. These lessons explain how the code works and how to add to it.</p>
+
+<p><a class="start" href="lessons/0001-scrape-lifecycle.html">Start Lesson 1</a></p>
+
+<h2>The Path</h2>
+<p>Read the lessons in order. Each ends with a quiz and links to a one-page cheat sheet.</p>
+<ol class="path">
+  <li>
+    <span class="title"><a href="lessons/0001-scrape-lifecycle.html">The Scrape Lifecycle</a></span>
+    <p class="blurb">Follow one scrape from the HTTP request to the last metric.</p>
+    <p class="refs"><a href="reference/scrape-lifecycle.html">Cheat sheet</a></p>
+  </li>
+  <li>
+    <span class="title"><a href="lessons/0002-pending-and-retry.html">Pending and Retry</a></span>
+    <p class="blurb">What happens when a collector fails to start, and how AWS and GCP recover.</p>
+    <p class="refs"><a href="reference/pending-and-retry.html">Cheat sheet</a></p>
+  </li>
+  <li>
+    <span class="title"><a href="lessons/0003-anatomy-of-a-collector.html">Anatomy of a Collector</a></span>
+    <p class="blurb">Descriptors, pricing maps, refresh tickers and <code>Collect</code>, using EC2 and GKE.</p>
+    <p class="refs"><a href="reference/anatomy-of-a-collector.html">Cheat sheet</a></p>
+  </li>
+  <li>
+    <span class="title"><a href="lessons/0004-adding-a-collector.html">Adding a Collector</a></span>
+    <p class="blurb">The checklist from new package to pull request.</p>
+    <p class="refs"><a href="reference/adding-a-collector.html">Checklist</a></p>
+  </li>
+  <li>
+    <span class="title"><a href="lessons/0005-config-and-wiring.html">Config and Wiring</a></span>
+    <p class="blurb">From command-line flag to running collector.</p>
+    <p class="refs"><a href="reference/config-and-wiring.html">Cheat sheet</a></p>
+  </li>
+</ol>
+
+<h2>How the Pieces Fit</h2>
+<p>Lessons 1 and 2 describe the running exporter. Lesson 3 describes one collector inside it. Lessons 4 and 5 describe how a collector gets into the exporter: what to write, and how a flag selects it.</p>
+
+<h2>Before You Contribute</h2>
+<ul class="plain">
+  <li><a href="../../AGENTS.md">AGENTS.md</a>: project rules, architecture and commands.</li>
+  <li><a href="../contribute/creating-a-new-module.md">Creating a New Module</a>: the collector guide.</li>
+  <li><a href="../metrics/README.md">Metrics Docs</a>: what each collector exports.</li>
+</ul>
+<p class="cite">The lessons explain why the code is shaped this way. They do not replace these documents. Cited line numbers drift, so search by symbol name when a line does not match.</p>
+
+<h2 id="resources">Resources</h2>
+<ul class="plain">
+  <li><a href="https://prometheus.io/docs/instrumenting/writing_exporters/">Prometheus: Writing Exporters</a>: upstream guidance on collectors, caching and failed scrapes.</li>
+  <li><a href="https://pkg.go.dev/github.com/prometheus/client_golang/prometheus">client_golang: prometheus</a>: the <code>Collector</code> interface and descriptors.</li>
+  <li><a href="https://pkg.go.dev/github.com/prometheus/client_golang/prometheus/promhttp">client_golang: promhttp</a>: handler options and error handling.</li>
+</ul>
+</main>
+</body>
+</html>

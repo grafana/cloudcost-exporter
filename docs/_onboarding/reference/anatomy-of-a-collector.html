@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anatomy of a Collector Cheat Sheet</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+<h1>Anatomy of a Collector Cheat Sheet</h1>
+<p class="sub">From <a href="../lessons/0003-anatomy-of-a-collector.html">Lesson 3</a>. Line numbers drift, so search by symbol.</p>
+
+<h2>Five Parts</h2>
+<table>
+  <tr><th>Part</th><th>EC2</th><th>GKE</th></tr>
+  <tr><td>Descriptors</td><td><code>InstanceCPUHourlyCostDesc</code> and four more</td><td><code>gkeNodeCPUHourlyCostDesc</code> and two more</td></tr>
+  <tr><td>Constructor</td><td><code>New</code>: fill compute and storage maps, error on failure</td><td><code>New</code>: fill <code>PricingMap</code>, start stores</td></tr>
+  <tr><td>Refresh</td><td>Two tickers on <code>ScrapeInterval</code></td><td><code>storeutil.StartRefreshTicker</code>: 24h, 5m, 15m</td></tr>
+  <tr><td>Collect</td><td>List per region, price from map, <code>MustNewConstMetric</code></td><td>Read stores if <code>Done()</code> closed, price, <code>MustNewConstMetric</code></td></tr>
+  <tr><td>Name</td><td><code>aws_ec2</code></td><td><code>gcp_gke</code></td></tr>
+</table>
+
+<h2>Key Facts</h2>
+<ul>
+  <li>Interface: <code>Register</code>, <code>Collect</code>, <code>Describe</code>, <code>Name</code>. Optional <code>Regions()</code> via <code>RegionsProvider</code>.</li>
+  <li>Metric name: <code>utils.GenerateDesc(prefix, subsystem, suffix, help, labels)</code>. Use the suffix constants in <code>pkg/utils/consts.go</code>.</li>
+  <li><code>Name()</code> is the <code>collector</code> label. It must match the provider's <code>collectorNames</code> map.</li>
+  <li>EC2 fills pricing before <code>New</code> returns. GKE fills node and disk stores in the background, and <code>Collect</code> skips a store until <code>Done()</code> closes.</li>
+  <li>EC2 bounds each regional listing with <code>regionTimeout</code> (30s). GKE caps zone calls with an <code>errgroup</code> limit (default 10).</li>
+  <li>Wiring lives in each provider's <code>createCollector</code> switch.</li>
+</ul>
+<nav class="links"><a href="../lessons/0003-anatomy-of-a-collector.html">Back to Lesson 3</a></nav>
+</main>
+</body>
+</html>

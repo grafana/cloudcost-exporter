@@ -1,0 +1,22 @@
+/* Landing page components. Loads after style.css. */
+.path { list-style: none; padding: 0; margin: 1.5rem 0; counter-reset: lesson; }
+.path li {
+  counter-increment: lesson;
+  display: grid; grid-template-columns: 2.25rem 1fr; gap: .25rem .75rem;
+  padding: .9rem 0; border-top: 1px solid var(--rule);
+}
+.path li:last-child { border-bottom: 1px solid var(--rule); }
+.path li::before {
+  content: counter(lesson);
+  grid-row: 1 / span 2; font-size: 1.6rem; line-height: 1.1; color: var(--accent);
+}
+.path .title { font-weight: 600; }
+.path .blurb { color: var(--muted); font-size: .95rem; margin: 0; }
+.path .refs { font-size: .85rem; margin: 0; grid-column: 2; }
+.start {
+  display: inline-block; padding: .6rem 1.1rem; border: 1px solid var(--accent);
+  border-radius: 4px; text-decoration: none; font-weight: 600;
+}
+.start:hover { background: var(--accent); color: var(--bg); }
+ul.plain { padding-left: 1.2rem; }
+ul.plain li { margin: .35rem 0; }

@@ -1,0 +1,58 @@
+:root {
+  --bg: #fffff8;
+  --fg: #1f1f1c;
+  --muted: #6b6b63;
+  --rule: #d9d6c8;
+  --accent: #8a3b12;
+  --ok: #2d6a3e;
+  --bad: #9b2226;
+  --code-bg: #f3f1e4;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17170f;
+    --fg: #ecebdd;
+    --muted: #a3a294;
+    --rule: #3a3a2c;
+    --accent: #e0a070;
+    --ok: #7fc08f;
+    --bad: #e68a8d;
+    --code-bg: #24241a;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 18px/1.6 Georgia, "Iowan Old Style", "Times New Roman", serif;
+  margin: 0;
+  padding: 2.5rem 16px 5rem;
+}
+main { max-width: 40rem; margin: 0 auto; }
+h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 .25rem; font-weight: 600; }
+h2 { font-size: 1.3rem; margin: 2.5rem 0 .5rem; font-weight: 600; border-top: 1px solid var(--rule); padding-top: 1.25rem; }
+.sub { color: var(--muted); font-style: italic; margin: 0 0 2rem; }
+a { color: var(--accent); }
+code, pre { font: .85em/1.5 ui-monospace, "SF Mono", Menlo, monospace; background: var(--code-bg); }
+code { padding: .1em .3em; border-radius: 3px; }
+pre { padding: .75rem 1rem; overflow-x: auto; border-radius: 4px; }
+ol.steps { padding-left: 1.4rem; }
+ol.steps li { margin: .6rem 0; }
+.cite { color: var(--muted); font-size: .85em; font-family: ui-monospace, Menlo, monospace; }
+.callout { border-left: 3px solid var(--accent); padding: .25rem 1rem; margin: 1.5rem 0; color: var(--muted); }
+.quiz { margin: 1.5rem 0; padding: 1rem 1.25rem; border: 1px solid var(--rule); border-radius: 6px; }
+.quiz p.q { margin: 0 0 .75rem; font-weight: 600; }
+.quiz button.opt {
+  display: block; width: 100%; text-align: left; margin: .35rem 0; padding: .55rem .75rem;
+  font: inherit; font-size: .95rem; color: var(--fg); background: transparent;
+  border: 1px solid var(--rule); border-radius: 4px; cursor: pointer;
+}
+.quiz button.opt:hover:not(:disabled) { border-color: var(--accent); }
+.quiz button.opt.right { border-color: var(--ok); color: var(--ok); }
+.quiz button.opt.wrong { border-color: var(--bad); color: var(--bad); }
+.quiz .why { margin: .75rem 0 0; font-size: .95rem; color: var(--muted); display: none; }
+.quiz.done .why { display: block; }
+table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+th, td { border-bottom: 1px solid var(--rule); padding: .4rem .5rem; text-align: left; vertical-align: top; }
+nav.links { font-size: .9rem; margin-top: 3rem; border-top: 1px solid var(--rule); padding-top: 1rem; }
+@media print { body { font-size: 11pt; } .quiz button.opt { border: 1px solid #999; } }

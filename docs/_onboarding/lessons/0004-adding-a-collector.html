@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 4: Adding a Collector</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+<h1>Adding a Collector</h1>
+<p class="sub">Lesson 4 of the cloudcost-exporter course. About ten minutes. Builds on <a href="0001-scrape-lifecycle.html">Lesson 1</a>.</p>
+
+<h2>Your Win</h2>
+<p>By the end, you can list the edits a new collector needs, in order, and say what breaks when you skip one. The AWS NAT Gateway collector is the worked example: <code>pkg/aws/natgateway/</code>.</p>
+
+<h2>The Checklist</h2>
+<ol class="steps">
+  <li><strong>Create the package and <code>Config</code>.</strong> Put the code in <code>pkg/{provider}/{service}/</code>. Define a <code>serviceName</code> constant and a <code>Config</code> struct that carries what the provider hands in: scrape interval, regions, region clients, account ID. AWS collectors that query the Pricing API also keep their usage types and filters in a <code>*_usage.go</code> file. <span class="cite">pkg/aws/natgateway/natgateway.go:22-24</span>, <span class="cite">natgateway.go:89-94</span>, <span class="cite">natgateway_usage.go:9-24</span></li>
+  <li><strong>Define the descriptors.</strong> Build each <code>*prometheus.Desc</code> with <code>utils.GenerateDesc</code> and <code>cloudcost_exporter.MetricPrefix</code>. The name follows <code>cloudcost_{provider}_{service}_{description}_{unit}</code>. Reuse a suffix constant from <code>pkg/utils/consts.go</code> when one fits. <span class="cite">natgateway.go:26-43</span>, <span class="cite">pkg/utils/consts.go:49-57</span>, <span class="cite">AGENTS.md</span></li>
+  <li><strong>Write <code>New</code> so it fills the cache once.</strong> <code>NewPricingStore</code> fetches prices before it returns and passes any error up. A failed <code>New</code> is what lets the provider mark the service pending (Lesson 1, step 4). A ticker then refreshes the store in the background. <span class="cite">natgateway.go:56-87</span>, <span class="cite">pkg/aws/pricingstore/pricing_store.go:144-146</span></li>
+  <li><strong>Implement the four methods.</strong> The <code>provider.Collector</code> interface needs <code>Register</code>, <code>Collect</code>, <code>Describe</code> and <code>Name</code>. <code>Describe</code> sends every descriptor that <code>Collect</code> uses. <code>Collect</code> reads the cache and sends <code>MustNewConstMetric</code> values. <span class="cite">pkg/provider/provider.go:17-22</span>, <span class="cite">natgateway.go:96-158</span></li>
+  <li><strong>Generate mocks.</strong> Tests use mocks of the client interfaces. A <code>//go:generate mockgen</code> line above an interface writes its mock, and <code>make generate</code> runs <code>go generate</code> over the repo. The repo also has a <code>.mockery.yaml</code> for the root package. The Makefile does not call mockery. <span class="cite">pkg/aws/client/client.go:15</span>, <span class="cite">Makefile:31-32</span></li>
+  <li><strong>Test the happy path and the edges.</strong> Use table-driven tests. The NAT Gateway tests cover <code>New</code> with a valid config, <code>New</code> when the Pricing API fails, <code>Name</code>, <code>Describe</code>, <code>Collect</code>, and a split of gateway types. <span class="cite">pkg/aws/natgateway/natgateway_test.go:36</span>, <span class="cite">:82</span>, <span class="cite">:103</span>, <span class="cite">:120</span>, <span class="cite">:157</span>, <span class="cite">:213</span></li>
+  <li><strong>Wire it into the provider.</strong> Four edits in <code>pkg/aws/aws.go</code>: a service constant, a <code>Services()</code> entry, a <code>createCollector</code> case, and a <code>collectorNames</code> entry. <span class="cite">aws.go:122</span>, <span class="cite">:195</span>, <span class="cite">:502</span>, <span class="cite">:163</span></li>
+  <li><strong>Document it.</strong> Add <code>docs/metrics/{provider}/{service}.md</code> and one bullet in <code>docs/metrics/README.md</code>. AGENTS.md requires this for every new collector and every change to one. <span class="cite">docs/metrics/aws/natgateway.md:3-6</span>, <span class="cite">docs/metrics/README.md:12</span></li>
+  <li><strong>Open the PR with exactly one release label.</strong> Use <code>release:major</code>, <code>release:minor</code> or <code>release:patch</code>. The merge workflow fails when a PR carries more than one. <span class="cite">.github/workflows/release-on-pr-merge.yml:42-47</span></li>
+</ol>
+
+<div class="callout">
+  GCP uses the same four wiring spots: constants, <code>Services()</code>, <code>createCollector</code> and <code>collectorNames</code>. <span class="cite">pkg/google/gcp.go:40-48</span>, <span class="cite">:54</span>, <span class="cite">:145</span>, <span class="cite">:251</span>. Azure has no <code>collectorNames</code>. Its <code>Services()</code> and a <code>strings.EqualFold</code> switch do the wiring. <span class="cite">pkg/azure/azure.go:40</span>, <span class="cite">:133-168</span>
+</div>
+
+<h2>What Each Missed Step Does</h2>
+<table>
+  <tr><th>Missed Step</th><th>What Happens</th><th>Where</th></tr>
+  <tr><td>README bullet, or a stray extra one</td><td><code>TestReadmeMatchesRegistries</code> fails and names the missing or extra token</td><td><span class="cite">internal/servicesdrift/drift_test.go:59-66</span></td></tr>
+  <tr><td><code>createCollector</code> case</td><td>AWS logs "unknown service, skipping" and moves on. No error metric appears.</td><td><span class="cite">pkg/aws/aws.go:311-315</span>, <span class="cite">:576</span></td></tr>
+  <tr><td><code>collectorNames</code> entry</td><td>A pending service reports under its lowercased service name, not the name the healthy collector uses</td><td><span class="cite">pkg/aws/aws.go:341-345</span></td></tr>
+  <tr><td>Descriptor clash</td><td>The registry rejects the same name with different labels or help text, and <code>MustRegister</code> panics</td><td><span class="cite">cmd/exporter/exporter.go:216</span>, client_golang <span class="cite">registry.go:329</span></td></tr>
+</table>
+
+<h2>What the Drift Test Reads</h2>
+<p>The test reads only <code>docs/metrics/README.md</code>. Under each <code>## AWS Services</code>, <code>## GCP Services</code> and <code>## Azure Services</code> header, it takes every backtick-wrapped token from lines that start with <code>- </code>. It compares that set with each <code>Services()</code> result: every <code>Name</code> plus every alias. Two consequences follow. A stray backtick word in a bullet counts as a token. The test does not open the per-service pages, so writing the page stays your job. <span class="cite">internal/servicesdrift/drift_test.go:73-104</span>, <span class="cite">:106-115</span></p>
+
+<h2>The Name Test Has Gaps</h2>
+<p>On GCP, <code>TestCollectorNamesMatchTheNameEachCollectorReports</code> builds every service in <code>Services()</code>. On AWS it builds only S3, RDS and ELB, because the other constructors need a live Pricing API. A wrong <code>collectorNames</code> entry for a new AWS service passes CI. Check it by hand: the entry must equal what your <code>Name()</code> returns. <span class="cite">pkg/google/gcp_fault_injection_test.go:218-231</span>, <span class="cite">pkg/aws/aws_fault_injection_test.go:132-142</span></p>
+
+<h2>Retrieval Practice</h2>
+<p>Answer from memory first. A wrong click turns red, and you can try again.</p>
+
+<div class="quiz" data-correct="3">
+  <p class="q">1. What does the drift test compare?</p>
+  <button class="opt">It checks each metric name in docs/metrics/aws against Describe output</button>
+  <button class="opt">It checks every Services() entry has a createCollector switch case</button>
+  <button class="opt">It checks that each per-service doc page exists under docs/metrics</button>
+  <button class="opt">It compares README bullet tokens with Services() names and aliases</button>
+  <p class="why">The test parses only the bullets in docs/metrics/README.md and diffs their backtick tokens against Services() names and aliases. See internal/servicesdrift/drift_test.go:59-60 and :94.</p>
+</div>
+
+<div class="quiz" data-correct="0">
+  <p class="q">2. A new AWS service has no collectorNames entry and fails to create. What name does its error metric use?</p>
+  <button class="opt">The lowercased service name, so it may not match later</button>
+  <button class="opt">The collector's Name() value, because the lookup always succeeds anyway</button>
+  <button class="opt">No name at all, so the provider emits nothing here</button>
+  <button class="opt">The upper-case flag value, copied straight from the Services() entry</button>
+  <p class="why">markPending falls back to strings.ToLower(service) when the map has no entry (pkg/aws/aws.go:341-345). The AWS name test builds only S3, RDS and ELB, so CI does not catch the gap (pkg/aws/aws_fault_injection_test.go:133).</p>
+</div>
+
+<div class="quiz" data-correct="2">
+  <p class="q">3. You add a Services() entry on AWS but forget the createCollector case. What happens at startup?</p>
+  <button class="opt">The service becomes pending and retries creation in the background</button>
+  <button class="opt">The exporter exits at startup with a non-zero status code</button>
+  <button class="opt">The service is skipped with a warning and never retried</button>
+  <button class="opt">Every scrape then reports last_scrape_error as 1 for the service</button>
+  <p class="why">The default case returns errUnknownService (pkg/aws/aws.go:576). Startup logs a warning and continues without marking the service pending (pkg/aws/aws.go:311-315).</p>
+</div>
+
+<div class="quiz" data-correct="1">
+  <p class="q">4. Your collector describes an existing metric name with different label names. What happens at registration?</p>
+  <button class="opt">The provider marks the collector pending and retries it later</button>
+  <button class="opt">Registration returns an error and MustRegister panics at exporter startup</button>
+  <button class="opt">Prometheus keeps the first descriptor and silently drops the second</button>
+  <button class="opt">The scrape works but both metrics appear with merged labels</button>
+  <p class="why">The registry rejects a descriptor whose name matches an existing one but whose labels or help differ (client_golang registry.go:329). MustRegister panics on any error (registry.go:415-419), and the exporter calls it at cmd/exporter/exporter.go:216.</p>
+</div>
+
+<h2>Read Next</h2>
+<p>Read <a href="../../contribute/creating-a-new-module.md">docs/contribute/creating-a-new-module.md</a>, then open <code>pkg/aws/natgateway/natgateway.go</code> next to it. Match each step to the code.</p>
+
+<nav class="links">
+  Reference: <a href="../reference/adding-a-collector.html">Adding a Collector Cheat Sheet</a>
+  · <a href="0001-scrape-lifecycle.html">Lesson 1: The Scrape Lifecycle</a>
+  · <a href="../index.html">Onboarding Index</a>
+  · <a href="../index.html#resources">Resources</a>
+</nav>
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-.PHONY: build-image build-binary build test push push-dev generate help lint
+.PHONY: build-image build-binary build test push push-dev generate help lint onboarding
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}'
@@ -33,6 +33,9 @@ generate: ## Run go generate
 
 test: lint generate build ## Run the full test suite
 	go test -v ./...
+
+onboarding: ## Open the contributor onboarding lessons in your browser
+	@sh docs/_onboarding/start.sh
 
 lint: ## Run linter over the codebase
 	golangci-lint run ./...

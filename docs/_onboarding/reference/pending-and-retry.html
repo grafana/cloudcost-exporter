@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pending and Retry Cheat Sheet</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+<h1>Pending and Retry Cheat Sheet</h1>
+<p class="sub">From <a href="../lessons/0002-pending-and-retry.html">Lesson 2</a>. Line numbers drift, so search by symbol.</p>
+
+<h2>Flow</h2>
+<table>
+  <tr><th>#</th><th>Step</th><th>Look At</th></tr>
+  <tr><td>1</td><td>Constructor fails (initial pricing fetch)</td><td><code>createSafely</code></td></tr>
+  <tr><td>2</td><td>Service recorded with its reported name</td><td><code>markPending</code>, <code>collectorNames</code></td></tr>
+  <tr><td>3</td><td>Each scrape emits error=1, duration 0, time</td><td><code>snapshot</code>, <code>Collect</code></td></tr>
+  <tr><td>4</td><td>Background goroutine retries, doubling the wait</td><td><code>retryPending</code></td></tr>
+  <tr><td>5</td><td>Register, append and clear pending under one lock</td><td><code>addCollector</code></td></tr>
+</table>
+
+<h2>Backoff</h2>
+<table>
+  <tr><th></th><th>AWS</th><th>GCP</th><th>Azure</th></tr>
+  <tr><td>Initial</td><td>30s</td><td>30s</td><td>None</td></tr>
+  <tr><td>Maximum</td><td>1h</td><td>15m</td><td>None</td></tr>
+  <tr><td>Jitter</td><td>+/-20%</td><td>None</td><td>None</td></tr>
+  <tr><td>On failure</td><td>Pending, retried</td><td>Pending, retried</td><td>Logged, skipped</td></tr>
+</table>
+
+<h2>Key Facts</h2>
+<ul>
+  <li>Creation failure does not fail startup in AWS or GCP.</li>
+  <li>Retry starts only when a service is pending.</li>
+  <li><code>addCollector</code> clears pending and appends in one lock hold. Two steps would let a scrape emit one label set twice and fail on a duplicate metric.</li>
+  <li><code>createSafely</code> turns a constructor panic into an error. A panic during registration in <code>addCollector</code> is also recovered and leaves the service pending.</li>
+  <li><code>collectorNames</code> is hand-maintained. A missing entry falls back to the lowercased service name.</li>
+  <li>GCP guards the map with <code>TestCollectorNamesMatchTheNameEachCollectorReports</code> for every service. AWS covers S3, RDS and ELB only.</li>
+  <li>Azure has no pending state. Check startup logs for <code>Error creating collector</code>.</li>
+</ul>
+
+<h2>Tests to Read</h2>
+<ul>
+  <li><code>pkg/aws/aws_fault_injection_test.go</code>: <code>TestFaultInjection_FailedCollectorIsRecordedNotDropped</code></li>
+  <li><code>pkg/aws/aws_retry_test.go</code>: <code>TestAWS_AddCollectorClearsPendingAtomically</code>, <code>TestAWS_JitterStaysWithinBounds</code></li>
+  <li><code>pkg/google/gcp_fault_injection_test.go</code>: <code>TestFaultInjection_CollectorRecoversAfterALongOutage</code></li>
+  <li><code>pkg/google/gcp_retry_test.go</code>: <code>TestGCP_RetryPendingSurvivesAPanickingConstructor</code></li>
+</ul>
+<nav class="links"><a href="../lessons/0002-pending-and-retry.html">Back to Lesson 2</a> · <a href="scrape-lifecycle.html">Scrape Lifecycle Cheat Sheet</a></nav>
+</main>
+</body>
+</html>

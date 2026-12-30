@@ -24,6 +24,7 @@ We have the following development guides available.
 
 **Additional**
 - [Logging Guidelines](logging.md) - Best practices for logging
+- [Contributor Onboarding](../_onboarding/README.md) - Short lessons on how the exporter works. Run `make onboarding` to open them in your browser.
 
 ## Report bugs
 
