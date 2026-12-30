@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 3: Anatomy of a Collector</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+<h1>Anatomy of a Collector</h1>
+<p class="sub">Lesson 3 of the cloudcost-exporter course. About ten minutes. <a href="0001-scrape-lifecycle.html">Lesson 1</a> shows where a collector sits in a scrape.</p>
+
+<h2>Your Win</h2>
+<p>By the end, you can open any collector and point to its five parts: descriptors, constructor, refresh, <code>Collect</code> and <code>Name</code>. This lesson reads two collectors side by side: EC2 (<code>pkg/aws/ec2/</code>) and GKE (<code>pkg/google/gke/</code>).</p>
+
+<h2>The Interface</h2>
+<p>A collector is a cloud service, such as EC2. It implements four methods. <span class="cite">pkg/provider/provider.go:17-22</span></p>
+<table>
+  <tr><th>Method</th><th>Job</th><th>EC2</th><th>GKE</th></tr>
+  <tr><td><code>Register</code></td><td>Add extra collectors to the registry</td><td>Does nothing <span class="cite">ec2.go:480</span></td><td>Registers a <code>populate_errors_total</code> counter <span class="cite">gke.go:76</span></td></tr>
+  <tr><td><code>Collect</code></td><td>Send metrics down the channel</td><td><span class="cite">ec2.go:177</span></td><td><span class="cite">gke.go:81</span></td></tr>
+  <tr><td><code>Describe</code></td><td>Send every <code>Desc</code> the collector can emit</td><td>Five descriptors <span class="cite">ec2.go:463</span></td><td>Three descriptors <span class="cite">gke.go:203</span></td></tr>
+  <tr><td><code>Name</code></td><td>Return the collector label</td><td><span class="cite">ec2.go:472</span></td><td><span class="cite">gke.go:199</span></td></tr>
+</table>
+<p>A fifth method is optional. A collector that has a <code>Regions() []string</code> method satisfies <code>RegionsProvider</code>. The scrape wrapper uses it to label duration and error metrics per region, and falls back to <code>unknown</code> without it. <span class="cite">pkg/provider/provider.go:24-26</span>, <span class="cite">pkg/collectormetrics/collectormetrics.go:82-86</span></p>
+
+<h2>The Five Parts</h2>
+<ol class="steps">
+  <li><strong>Descriptors.</strong> Each metric has one package-level <code>Desc</code>, built with <code>utils.GenerateDesc(prefix, subsystem, suffix, help, labels)</code>. It joins the parts into <code>cloudcost_{subsystem}_{suffix}</code>. Reuse the suffix constants in <code>pkg/utils/consts.go</code>, so CPU cost reads the same on every provider. <span class="cite">pkg/utils/consts.go:19, pkg/utils/consts.go:50</span>, <span class="cite">pkg/aws/ec2/ec2.go:38-44</span>, <span class="cite">pkg/google/gke/gke.go:33-40</span></li>
+  <li><strong>Constructor.</strong> <code>New</code> fills the pricing data once, then starts the refresh. EC2 builds the compute and storage maps, and returns an error if either first fill fails. GKE does the same for its <code>PricingMap</code>. A failed <code>New</code> is a creation failure, which the provider retries (AWS and GCP) or skips (Azure). <span class="cite">pkg/aws/ec2/ec2.go:101-107</span>, <span class="cite">pkg/google/gke/gke.go:164-167</span>, <span class="cite">pkg/google/gke/pricing_map.go:116-126</span></li>
+  <li><strong>Refresh.</strong> Background tickers rebuild the cached data. EC2 runs two goroutines on <code>config.ScrapeInterval</code> and logs refresh errors without stopping. GKE calls <code>storeutil.StartRefreshTicker</code> three times: prices every 24 hours, nodes every 5 minutes, disks every 15 minutes. <span class="cite">pkg/aws/ec2/ec2.go:109-136</span>, <span class="cite">pkg/google/gke/gke.go:176-182</span>, <span class="cite">pkg/google/storeutil/storeutil.go:28-41</span>, <span class="cite">pkg/google/gke/pricing_map.go:62</span>, <span class="cite">pkg/google/gke/node_store.go:16</span>, <span class="cite">pkg/google/gke/disk_store.go:16</span></li>
+  <li><strong>Collect.</strong> Read the cache, join it with live inventory, and send <code>prometheus.MustNewConstMetric</code> values. Each scrape creates new metrics, so nothing shared needs updating. EC2 lists instances and volumes live and prices them from the map. GKE reads node and disk stores that background goroutines filled. <span class="cite">pkg/aws/ec2/ec2.go:357-359</span>, <span class="cite">pkg/google/gke/gke.go:111-113</span></li>
+  <li><strong>Name.</strong> Both return their <code>subsystem</code> constant: <code>aws_ec2</code> and <code>gcp_gke</code>. <span class="cite">pkg/aws/ec2/ec2.go:23</span>, <span class="cite">pkg/google/gke/gke.go:21</span></li>
+</ol>
+
+<div class="callout">
+  Open <code>ec2.go</code> and <code>gke.go</code> in two panes. Find each of the five parts in both files before you read on. That is the win.
+</div>
+
+<h2>Two Ways to Hold State</h2>
+<p><strong>EC2 fills before it returns.</strong> The constructor blocks on the first price fill, so <code>Collect</code> never sees an empty pricing map. EC2 has no <code>Done()</code> check. A map lookup that misses returns an error for that one instance, and <code>processInstance</code> logs it and skips the instance. <span class="cite">pkg/aws/ec2/ec2.go:340-343</span>, <span class="cite">pkg/aws/ec2/pricing_map.go:534-544</span></p>
+<p><strong>GKE fills in the background.</strong> The node and disk stores start <code>Populate</code> in a goroutine when you create them. Each store exposes <code>Done()</code>, a channel that closes after the first populate ends. <code>Collect</code> does a non-blocking <code>select</code> on it. If the channel is still open, <code>Collect</code> logs that the store is not populated and skips those metrics, and the scrape still succeeds. <span class="cite">pkg/google/gke/node_store.go:50</span>, <span class="cite">pkg/google/gke/node_store.go:54-56</span>, <span class="cite">pkg/google/gke/node_store.go:78-80</span>, <span class="cite">pkg/google/gke/gke.go:91-92</span>, <span class="cite">pkg/google/gke/gke.go:117-118</span></p>
+<p>A store also drops overlapping populates with <code>CompareAndSwap</code>, so a slow refresh does not stack up. <span class="cite">pkg/google/gke/node_store.go:72</span></p>
+
+<h2>Concurrency and Timeouts</h2>
+<ul>
+  <li><strong>EC2 fans out by region.</strong> <code>Collect</code> starts one goroutine per region for instances and one for volumes. Each call runs under <code>regionTimeout</code> (30 seconds), which keeps a slow region below the scrape timeout. Five workers then turn instances and volumes into metrics. <span class="cite">pkg/aws/ec2/ec2.go:29</span>, <span class="cite">pkg/aws/ec2/ec2.go:190-206</span>, <span class="cite">pkg/aws/ec2/ec2.go:221</span>, <span class="cite">pkg/aws/ec2/ec2.go:284</span></li>
+  <li><strong>GKE fans out by zone, in the background.</strong> A populate resolves zones for every project, then lists instances (or disks) per zone. An <code>errgroup</code> limit caps the calls in flight. The default is <code>DefaultZoneCollectConcurrency</code> (10), and <code>Config.ZoneConcurrency</code> overrides it. A zone that fails is logged, counted in <code>populate_errors_total</code>, and skipped. <span class="cite">pkg/google/gke/gke.go:29</span>, <span class="cite">pkg/google/gke/node_store.go:37-40</span>, <span class="cite">pkg/google/gke/node_store.go:82-83</span>, <span class="cite">pkg/google/gke/node_store.go:123-135</span></li>
+</ul>
+<p>The EC2 collector keeps its own pricing maps. The shared <code>pkg/aws/pricingstore</code> package serves other AWS collectors, such as NAT gateway. <span class="cite">pkg/aws/natgateway/natgateway.go:59</span></p>
+
+<h2>What Name Must Return</h2>
+<p>The provider uses <code>c.Name()</code> as the <code>collector</code> label on <code>last_scrape_error</code>, <code>last_scrape_duration_seconds</code> and <code>last_scrape_time</code>. <span class="cite">pkg/aws/aws.go:638-640</span> A service that failed to create has no collector to ask, so the provider looks up the name in a hand-kept <code>collectorNames</code> map. The name in the map and the name from <code>Name()</code> must match, or the failure and the recovery become two series. A test checks the match. <span class="cite">pkg/aws/aws.go:152-157</span>, <span class="cite">pkg/google/gcp.go:141-145</span></p>
+<p>Name is not always the subsystem. GCS reports <code>GCS</code> and CLB reports <code>ForwardingRule</code>. <span class="cite">pkg/google/gcp.go:146-149</span> Check the map before you assume.</p>
+
+<h2>Where It Is Wired In</h2>
+<p>Each provider has a <code>createCollector</code> switch that calls the collector's <code>New</code> with a config struct. <span class="cite">pkg/aws/aws.go:462-473</span>, <span class="cite">pkg/google/gcp.go:251-263</span> Lesson 5 covers that wiring.</p>
+
+<h2>Retrieval Practice</h2>
+<p>Answer from memory first. A wrong click turns red, and you can try again.</p>
+
+<div class="quiz" data-correct="1">
+  <p class="q">1. What does the EC2 collector return from Name(), and why must it match the provider's collectorNames map?</p>
+  <button class="opt">The string EC2, matching the services flag value</button>
+  <button class="opt">The subsystem constant aws_ec2, mirrored in collectorNames map</button>
+  <button class="opt">The Go package name ec2, taken from path</button>
+  <button class="opt">An empty string, since the provider assigns labels</button>
+  <p class="why">Name returns the subsystem constant (ec2.go:472). The provider labels a pending service from collectorNames (aws.go:152-157), so both paths must agree or one collector shows as two series.</p>
+</div>
+
+<div class="quiz" data-correct="3">
+  <p class="q">2. A scrape arrives before the GKE node store finishes its first populate. What does Collect do for nodes?</p>
+  <button class="opt">Collect blocks until the first population finishes</button>
+  <button class="opt">Collect returns an error, failing the scrape</button>
+  <button class="opt">Collect emits zero values for every node</button>
+  <button class="opt">Collect logs it and skips node metrics</button>
+  <p class="why">Collect selects on Done() with a default branch, logs "node store not yet populated", and returns nil. The disk store gets the same check on its own. See gke.go:91-92 and gke.go:117-118.</p>
+</div>
+
+<div class="quiz" data-correct="0">
+  <p class="q">3. In ec2.go, what does regionTimeout bound?</p>
+  <button class="opt">Each regional instance or volume listing, including pagination and retries</button>
+  <button class="opt">The initial pricing map population performed inside the constructor call</button>
+  <button class="opt">The whole scrape across every region, including emitting every metric</button>
+  <button class="opt">The background ticker refresh that rebuilds the compute pricing map</button>
+  <p class="why">fetchInstancesData and fetchVolumesData each wrap their context in regionTimeout (ec2.go:221, ec2.go:245). The constant's comment says it keeps regional listings below the scrape timeout (ec2.go:28-29).</p>
+</div>
+
+<div class="quiz" data-correct="2">
+  <p class="q">4. EC2 Collect has no Done() check. Why can it read the pricing maps safely?</p>
+  <button class="opt">Pricing maps load lazily on the first scrape request</button>
+  <button class="opt">A ticker fills them after the constructor returns anyway</button>
+  <button class="opt">The constructor fills them first, or returns an error</button>
+  <button class="opt">Collect fills them on demand when a region misses</button>
+  <p class="why">New calls GenerateComputePricingMap and GenerateStoragePricingMap before it returns, and returns an error if either fails (ec2.go:101-107). Tickers only refresh data that already exists.</p>
+</div>
+
+<h2>Read Next</h2>
+<p>Primary source: <a href="../../contribute/creating-a-new-module.md">docs/contribute/creating-a-new-module.md</a>. It lists the files a new collector needs. Read it with <code>pkg/aws/ec2/ec2.go</code> open, and tick off the five parts as you go.</p>
+
+<nav class="links">
+  Reference: <a href="../reference/anatomy-of-a-collector.html">Anatomy of a Collector Cheat Sheet</a>
+  · Previous: <a href="0001-scrape-lifecycle.html">Lesson 1</a>
+  · <a href="../index.html">Onboarding Index</a>
+  · <a href="../index.html#resources">Resources</a>
+</nav>
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

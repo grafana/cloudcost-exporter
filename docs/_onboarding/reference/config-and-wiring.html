@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Config and Wiring Cheat Sheet</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+<h1>Config and Wiring Cheat Sheet</h1>
+<p class="sub">From <a href="../lessons/0005-config-and-wiring.html">Lesson 5</a>. Line numbers drift, so search by symbol.</p>
+
+<h2>Flag to Collector</h2>
+<table>
+  <tr><th>#</th><th>Step</th><th>Look At</th></tr>
+  <tr><td>1</td><td>Flags bind to <code>config.Config</code></td><td><code>providerFlags</code>, <code>operationalFlags</code></td></tr>
+  <tr><td>2</td><td>List flags append raw values, <code>String()</code> joins with commas</td><td><code>StringSliceFlag</code></td></tr>
+  <tr><td>3</td><td><code>-provider</code> selects one provider (default <code>aws</code>)</td><td><code>selectProviderWith</code></td></tr>
+  <tr><td>4</td><td>Services strings split on commas into the provider <code>Config</code></td><td><code>selectProviderWith</code></td></tr>
+  <tr><td>5</td><td>Provider creates one collector per service name</td><td><code>createCollector</code> (GCP), <code>New</code> (Azure), <code>newWithDependencies</code> (AWS)</td></tr>
+</table>
+
+<h2>Trace</h2>
+<p><code>-provider gcp -gcp.projects a,b -gcp.services GKE,GCS</code> gives <code>Projects = "a,b"</code>, <code>Services = ["GKE","GCS"]</code>, a <code>gke</code> collector and a <code>gcs</code> collector.</p>
+
+<h2>Dedup Rules</h2>
+<table>
+  <tr><th></th><th>AWS</th><th>GCP</th><th>Azure</th></tr>
+  <tr><td>Experimental repeats stable (any case)</td><td>Skipped</td><td>Skipped</td><td>Skipped</td></tr>
+  <tr><td>Stable repeats itself</td><td>Skipped</td><td>Registered again</td><td>Registered again</td></tr>
+  <tr><td>Alias plus canonical name</td><td colspan="3">Two entries (names compared as upper-cased strings)</td></tr>
+</table>
+
+<h2>Key Facts</h2>
+<ul>
+  <li><code>-list-services</code> prints and exits before any provider is built. It needs no credentials.</li>
+  <li>An unset services flag becomes <code>[""]</code>. Each provider skips empty entries.</li>
+  <li>No <code>-gcp.region</code> flag exists, so the GCP <code>Region</code> stays empty.</li>
+  <li><code>-gcp.bucket-projects</code> writes to the same slice as <code>-gcp.projects</code> and triggers a deprecation warning.</li>
+  <li><code>selectProviderWith</code> takes constructors as arguments, so tests inject fakes.</li>
+  <li><code>internal/servicesdrift</code> compares backticked tokens under each <code>## {Provider} Services</code> header in <code>docs/metrics/README.md</code> with <code>Services()</code> names and aliases, both ways.</li>
+</ul>
+<nav class="links"><a href="../lessons/0005-config-and-wiring.html">Back to Lesson 5</a> · <a href="../lessons/0001-scrape-lifecycle.html">Lesson 1</a></nav>
+</main>
+</body>
+</html>

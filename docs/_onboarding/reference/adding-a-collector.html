@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Adding a Collector Cheat Sheet</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+<h1>Adding a Collector Cheat Sheet</h1>
+<p class="sub">From <a href="../lessons/0004-adding-a-collector.html">Lesson 4</a>. Line numbers drift, so search by symbol. Example: <code>pkg/aws/natgateway/</code>.</p>
+
+<h2>Checklist</h2>
+<table>
+  <tr><th>#</th><th>Step</th><th>Look At</th></tr>
+  <tr><td>1</td><td>Package <code>pkg/{provider}/{service}/</code>, <code>serviceName</code>, <code>Config</code></td><td><code>natgateway.Config</code></td></tr>
+  <tr><td>2</td><td>Descriptors via <code>utils.GenerateDesc</code> and <code>MetricPrefix</code>; reuse suffix constants</td><td><code>pkg/utils/consts.go</code></td></tr>
+  <tr><td>3</td><td><code>New</code> fills the cache once, returns the error, then refreshes on a ticker</td><td><code>pricingstore.NewPricingStore</code></td></tr>
+  <tr><td>4</td><td><code>Register</code>, <code>Collect</code>, <code>Describe</code>, <code>Name</code></td><td><code>provider.Collector</code></td></tr>
+  <tr><td>5</td><td><code>//go:generate mockgen</code> line, then <code>make generate</code></td><td><code>pkg/aws/client/client.go</code></td></tr>
+  <tr><td>6</td><td>Table-driven tests: happy path, <code>New</code> failure, <code>Name</code>, <code>Describe</code>, <code>Collect</code></td><td><code>natgateway_test.go</code></td></tr>
+  <tr><td>7</td><td>Provider wiring: constant, <code>Services()</code>, <code>createCollector</code>, <code>collectorNames</code> (AWS and GCP)</td><td><code>pkg/aws/aws.go</code>, <code>pkg/google/gcp.go</code></td></tr>
+  <tr><td>8</td><td><code>docs/metrics/{provider}/{service}.md</code> plus one bullet in <code>docs/metrics/README.md</code></td><td><code>docs/metrics/aws/natgateway.md</code></td></tr>
+  <tr><td>9</td><td>PR with exactly one of <code>release:major</code>, <code>release:minor</code>, <code>release:patch</code></td><td><code>release-on-pr-merge.yml</code></td></tr>
+</table>
+
+<h2>Where a Skipped Step Fails</h2>
+<table>
+  <tr><th>Skipped</th><th>Result</th></tr>
+  <tr><td>README bullet</td><td><code>TestReadmeMatchesRegistries</code> fails</td></tr>
+  <tr><td><code>createCollector</code> case (AWS)</td><td>Warning "unknown service, skipping"; no retry</td></tr>
+  <tr><td><code>collectorNames</code> entry (AWS)</td><td>Pending error uses the lowercased service name; CI checks only S3, RDS and ELB</td></tr>
+  <tr><td>Unique descriptor</td><td>Same name with different labels or help: <code>MustRegister</code> panics</td></tr>
+  <tr><td>Second release label</td><td>Release workflow fails</td></tr>
+</table>
+
+<h2>Key Facts</h2>
+<ul>
+  <li>The drift test reads only the README bullets. Every backtick token on a bullet counts, and it never opens the per-service pages.</li>
+  <li>A <code>New</code> that returns an error makes AWS and GCP retry in the background. Azure logs and skips.</li>
+  <li>Use <code>MustNewConstMetric</code> in <code>Collect</code>, and send every descriptor from <code>Describe</code>.</li>
+  <li>The entry in <code>collectorNames</code> must equal what <code>Name()</code> returns.</li>
+</ul>
+<nav class="links"><a href="../lessons/0004-adding-a-collector.html">Back to Lesson 4</a> · <a href="../reference/scrape-lifecycle.html">Scrape Lifecycle Cheat Sheet</a></nav>
+</main>
+</body>
+</html>

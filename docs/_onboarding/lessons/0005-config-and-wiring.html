@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 5: Config and Wiring</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+<h1>Config and Wiring</h1>
+<p class="sub">Lesson 5 of the cloudcost-exporter course. About ten minutes. Builds on <a href="0001-scrape-lifecycle.html">Lesson 1</a>.</p>
+
+<h2>Your Win</h2>
+<p>By the end, you can take any command line and say which <code>Config</code> fields it fills and which collectors it creates. You need no cloud credentials to check your answer.</p>
+
+<h2>Try It First</h2>
+<p>Run this from the repo root. It prints every service each provider supports, then exits. <span class="cite">cmd/exporter/exporter.go:41-44</span></p>
+<pre><code>go run ./cmd/exporter -list-services</code></pre>
+<p>The flag is handled before any provider exists, so no credentials are read. <code>printAvailableServices</code> only calls each provider's <code>Services()</code>. <span class="cite">cmd/exporter/exporter.go:323-325</span> A service with an alias prints as <code>MANAGEDKAFKA (alias: KAFKA)</code>. <span class="cite">cmd/exporter/exporter.go:361-362</span></p>
+
+<h2>From Flag to Collector</h2>
+<ol class="steps">
+  <li><strong>Flags fill one <code>config.Config</code>.</strong> <code>providerFlags</code> and <code>operationalFlags</code> bind flags to its fields, then <code>flag.Parse</code> runs. <span class="cite">cmd/exporter/exporter.go:36-39</span>, <span class="cite">cmd/exporter/config/config.go:8-59</span></li>
+  <li><strong>List flags append, they do not split.</strong> <code>StringSliceFlag.Set</code> appends the raw value as one element. <code>String()</code> joins the elements with commas. <span class="cite">cmd/exporter/config/string_slice_flag.go:5-14</span></li>
+  <li><strong><code>-provider</code> picks exactly one provider.</strong> The default is <code>aws</code>. A <code>switch</code> builds one provider config, and an unknown value returns an error. A second cloud needs a second process. <span class="cite">cmd/exporter/exporter.go:79</span>, <span class="cite">cmd/exporter/exporter.go:276-320</span></li>
+  <li><strong><code>selectProviderWith</code> maps <code>Config</code> to the provider's own <code>Config</code>.</strong> It splits each services string on commas. It also replaces a zero collector timeout with one minute. <span class="cite">cmd/exporter/exporter.go:263-274</span></li>
+  <li><strong>The provider creates collectors from the service names.</strong> Each provider matches names case-insensitively and builds one collector per name. <span class="cite">pkg/google/gcp.go:251-253</span>, <span class="cite">pkg/azure/azure.go:132-133</span></li>
+</ol>
+
+<h3>Why the Constructors Are Injectable</h3>
+<p><code>selectProvider</code> passes the real <code>aws.New</code>, <code>azure.New</code> and <code>google.New</code> into <code>selectProviderWith</code>. Tests pass fakes instead, so they check the mapping without touching a cloud. <span class="cite">cmd/exporter/exporter.go:253-269</span>, <span class="cite">cmd/exporter/exporter_test.go:153-209</span></p>
+
+<h2>Worked Trace</h2>
+<p>Command: <code>-provider gcp -gcp.projects a,b -gcp.services GKE,GCS</code></p>
+<table>
+  <tr><th>Flag</th><th>Becomes</th><th>Source</th></tr>
+  <tr><td><code>-provider gcp</code></td><td><code>cfg.Provider = "gcp"</code>, so the <code>gcp</code> case runs</td><td>exporter.go:302</td></tr>
+  <tr><td><code>-gcp.projects a,b</code></td><td><code>Projects</code> holds one element, <code>"a,b"</code>. The provider config gets the string <code>"a,b"</code></td><td>exporter.go:81, 307</td></tr>
+  <tr><td><code>-gcp.services GKE,GCS</code></td><td>One element, <code>"GKE,GCS"</code>. The split gives <code>["GKE","GCS"]</code></td><td>exporter.go:310</td></tr>
+  <tr><td>Not set: experimental services</td><td><code>[""]</code>. The empty entry is skipped</td><td>exporter.go:311, gcp.go:216-218</td></tr>
+  <tr><td>Not set: other flags</td><td>Defaults: discount 19, both zone concurrencies 10, Vertex filter <code>.*</code>, scrape interval 1h, timeout 1m. <code>ProjectId</code> and <code>Region</code> stay empty</td><td>exporter.go:90, 99-101, 108-109</td></tr>
+</table>
+<p>Then <code>google.New</code> loops over <code>["GKE","GCS"]</code> and calls <code>createCollector</code> for each. The <code>GKE</code> case builds the <code>gke</code> collector. The <code>GCS</code> case builds the <code>gcs</code> collector. <span class="cite">pkg/google/gcp.go:214-242</span>, <span class="cite">pkg/google/gcp.go:253-263</span> The GKE collector splits the projects string on commas, so <code>a</code> and <code>b</code> become two projects there. <span class="cite">pkg/google/gke/gke.go:169</span></p>
+
+<div class="callout">
+  The GCP provider config has a <code>Region</code> field, but no flag fills it. <code>-gcp.region</code> does not exist. <span class="cite">cmd/exporter/exporter.go:78-102</span>
+</div>
+
+<h2>Stable and Experimental Services</h2>
+<p>Each provider has <code>-{provider}.services</code> and <code>-{provider}.experimental.services</code>. Experimental metrics are outside the backward-compatibility contract, and the provider logs a warning when it registers one. <span class="cite">cmd/exporter/exporter.go:83-89</span>, <span class="cite">pkg/aws/aws.go:272-275</span></p>
+<p>All three providers skip an experimental name that is already in the stable list, ignoring case. Two collectors for one service would fail registration with a duplicate-descriptor error. The providers differ in one way:</p>
+<table>
+  <tr><th></th><th>AWS</th><th>GCP and Azure</th></tr>
+  <tr><td>Stable list repeats a name</td><td>Registered once</td><td>Registered each time it appears</td></tr>
+  <tr><td>Mechanism</td><td>One <code>seen</code> map over both lists, keys upper-cased</td><td><code>stableNames</code> map, checked only for experimental entries</td></tr>
+</table>
+<p class="cite">pkg/aws/aws.go:261-278, pkg/google/gcp.go:209-221, pkg/azure/azure.go:115-127</p>
+<p>All three compare the upper-cased name, so an alias and its canonical name count as different entries. For example, <code>KAFKA</code> and <code>MANAGEDKAFKA</code> pass the check in GCP as two names, though the <code>createCollector</code> switch maps both to the same collector. <span class="cite">pkg/google/gcp.go:314</span></p>
+
+<h2>One Registry, Two Readers</h2>
+<p><code>ServiceInfo</code> holds a name, display name, description and aliases. <span class="cite">pkg/provider/provider.go:38-43</span> Each provider's <code>Services()</code> returns them. <span class="cite">pkg/aws/aws.go:188</span>, <span class="cite">pkg/google/gcp.go:54</span>, <span class="cite">pkg/azure/azure.go:40</span> Two things read the list: <code>-list-services</code> and the drift test.</p>
+<p>The drift test reads <code>docs/metrics/README.md</code>. Under each <code>## AWS Services</code>, <code>## GCP Services</code> and <code>## Azure Services</code> header, it collects every backtick-wrapped token on a bullet line. It then compares that set with each registry's names plus aliases, in both directions. A service missing from the docs fails the test. A documented token missing from the registry fails it too. <span class="cite">internal/servicesdrift/drift_test.go:29</span>, <span class="cite">internal/servicesdrift/drift_test.go:71-115</span>, <span class="cite">internal/servicesdrift/drift_test.go:61-66</span></p>
+
+<h2>Retrieval Practice</h2>
+<p>Answer from memory first. A wrong click turns red, and you can try again.</p>
+
+<div class="quiz" data-correct="1">
+  <p class="q">1. A contributor has no cloud credentials. How do they print the services each provider supports?</p>
+  <button class="opt">Start the server and then read /metrics output</button>
+  <button class="opt">Run the built binary with the -list-services flag</button>
+  <button class="opt">Set -provider to none and run the binary</button>
+  <button class="opt">Read docs/metrics/README.md after building the Docker image locally</button>
+  <p class="why">main returns right after printAvailableServices, before any provider is built, and the function only calls each Services(). See cmd/exporter/exporter.go:41.</p>
+</div>
+
+<div class="quiz" data-correct="3">
+  <p class="q">2. For GCP, Services holds GKE and ExperimentalServices holds gke. What happens?</p>
+  <button class="opt">Both register, and the duplicate descriptors fail registration</button>
+  <button class="opt">Experimental wins because it appears later in order</button>
+  <button class="opt">Startup fails with an error for the duplicate</button>
+  <button class="opt">Only the stable entry registers; experimental one skipped</button>
+  <p class="why">The loop skips an experimental name when its upper-cased form is in stableNames. See pkg/google/gcp.go:219-222.</p>
+</div>
+
+<div class="quiz" data-correct="0">
+  <p class="q">3. The stable list repeats a name in different case. Which provider registers that service once?</p>
+  <button class="opt">Only AWS, through one shared seen map</button>
+  <button class="opt">Only GCP, through its stable names map</button>
+  <button class="opt">Only Azure, through its case-insensitive EqualFold calls</button>
+  <button class="opt">All three, through the shared flag type</button>
+  <p class="why">AWS checks every entry of both lists against seen (pkg/aws/aws.go:269). GCP and Azure check stableNames only for experimental entries (pkg/google/gcp.go:219).</p>
+</div>
+
+<div class="quiz" data-correct="2">
+  <p class="q">4. A contributor adds a service to Services() in pkg/google/gcp.go but skips docs/metrics/README.md. What happens?</p>
+  <button class="opt">The exporter refuses to start with that service</button>
+  <button class="opt">Nothing fails because docs are not checked automatically</button>
+  <button class="opt">The drift test fails and names the service</button>
+  <button class="opt">The -list-services output omits the undocumented new service</button>
+  <p class="why">TestReadmeMatchesRegistries reports registry tokens missing from the README. See internal/servicesdrift/drift_test.go:61-63.</p>
+</div>
+
+<h2>Read Next</h2>
+<p>Read <a href="../../contribute/creating-a-new-module.md"><code>docs/contribute/creating-a-new-module.md</code></a>. It lists the steps to add a service, including the registry entry and the docs page that the drift test checks. Then reread <a href="0001-scrape-lifecycle.html">Lesson 1</a> to see what happens after wiring ends.</p>
+
+<nav class="links">
+  Reference: <a href="../reference/config-and-wiring.html">Config and Wiring Cheat Sheet</a>
+  · <a href="0001-scrape-lifecycle.html">Lesson 1</a>
+  · <a href="../index.html">Onboarding Index</a>
+  · <a href="../index.html#resources">Resources</a>
+</nav>
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 1: The Scrape Lifecycle</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+<h1>The Scrape Lifecycle</h1>
+<p class="sub">Lesson 1 of the cloudcost-exporter course. About ten minutes.</p>
+
+<h2>Your Win</h2>
+<p>By the end, you can explain one scrape, from the HTTP request to the last metric, in six sentences. Every later lesson builds on it.</p>
+
+<h2>The Six Steps</h2>
+<p>This walk uses the AWS provider. GCP is the same shape. Azure differs in two places, covered at the end.</p>
+<ol class="steps">
+  <li><strong>Prometheus requests <code>/metrics</code>.</strong> Two wrappers record request count and duration, then pass the request to the <code>promhttp</code> handler. <span class="cite">cmd/exporter/exporter.go:244</span></li>
+  <li><strong>The registry gathers.</strong> It calls <code>Collect</code> on every registered collector. The provider is one of them. <span class="cite">cmd/exporter/exporter.go:216-225</span></li>
+  <li><strong>The provider sets a deadline.</strong> It builds a context with the <code>collectorTimeout</code> (one minute by default). <span class="cite">pkg/aws/aws.go:614</span></li>
+  <li><strong>Pending services report first.</strong> A service that failed to create emits <code>last_scrape_error=1</code> under its usual name. <span class="cite">pkg/aws/aws.go:617-625</span></li>
+  <li><strong>Healthy collectors run in parallel.</strong> An <code>errgroup</code> allows ten at once. Each goroutine calls <code>collectormetrics.Collect</code>, which recovers panics and records duration and errors. <span class="cite">pkg/aws/aws.go:627-632</span>, <span class="cite">pkg/collectormetrics/collectormetrics.go:58-105</span></li>
+  <li><strong>Each collector reads its cache.</strong> It joins cached prices with live inventory, such as instances and volumes, and sends const metrics down the channel. The provider then adds <code>last_scrape_error</code>, <code>last_scrape_duration_seconds</code> and <code>last_scrape_time</code>. <span class="cite">pkg/aws/ec2/ec2.go:177</span>, <span class="cite">pkg/aws/aws.go:638-640</span></li>
+</ol>
+
+<div class="callout">
+  Say the six steps out loud once before the quiz. If a step is unclear, ask in the PR or issue you are working on, or ask a maintainer.
+</div>
+
+<h2>Why It Looks Like This</h2>
+<p>Upstream guidance says to create new metrics on each scrape, because two scrapes can overlap. This is why collectors send <code>MustNewConstMetric</code> values instead of updating shared gauges. (<a href="https://prometheus.io/docs/instrumenting/writing_exporters/#collectors">Writing Exporters, Collectors</a>)</p>
+<p>The same guide says exporters should not scrape on their own timers, and allows caching only for expensive metrics. (<a href="https://prometheus.io/docs/instrumenting/writing_exporters/#scheduling">Writing Exporters, Scheduling</a>) This exporter does use timers: collectors refresh pricing maps in the background, and each scrape reads the cached result. Price lists are slow to fetch, so fetching them during a scrape would risk the collector timeout.</p>
+<p>The handler uses <code>ContinueOnError</code>, so one broken collector does not turn the whole scrape into an HTTP 500. The docs call this a "best effort" mode, and the <code>promhttp_metric_handler_errors_total</code> counter keeps partial scrapes visible. (<a href="https://pkg.go.dev/github.com/prometheus/client_golang/prometheus/promhttp#HandlerErrorHandling">promhttp, HandlerErrorHandling</a>) The choice is in <span class="cite">cmd/exporter/exporter.go:237</span>.</p>
+
+<h2>Retrieval Practice</h2>
+<p>Answer from memory first. A wrong click turns red, and you can try again.</p>
+
+<div class="quiz" data-correct="1">
+  <p class="q">1. A service failed to create at startup. What does the AWS provider emit for it on each scrape?</p>
+  <button class="opt">Emits nothing for it until the next restart</button>
+  <button class="opt">Emits last_scrape_error as 1 under its usual name</button>
+  <button class="opt">Fails the whole scrape with an HTTP 500</button>
+  <button class="opt">Retries creation inline during each and every scrape</button>
+  <p class="why">Creation retries run in a background goroutine with backoff. Collect only reports the pending service, so the failure and the later recovery are one series. See pkg/aws/aws.go:621.</p>
+</div>
+
+<div class="quiz" data-correct="2">
+  <p class="q">2. Two collectors emit a duplicate metric. With ContinueOnError, what happens?</p>
+  <button class="opt">The handler returns HTTP 500 and drops every collector's metrics</button>
+  <button class="opt">The handler panics so the pod restarts and clears state</button>
+  <button class="opt">The handler serves the healthy metrics and logs the error</button>
+  <button class="opt">The handler retries the gather call until it fully succeeds</button>
+  <p class="why">Per the promhttp docs, ContinueOnError tries to serve as many metrics as possible. It returns a 500 only if nothing can be served.</p>
+</div>
+
+<div class="quiz" data-correct="3">
+  <p class="q">3. In the EC2 collector, what does <code>-scrape-interval</code> control?</p>
+  <button class="opt">It sets how often Prometheus must scrape the /metrics endpoint</button>
+  <button class="opt">It sets the per-collector timeout during one single scrape request</button>
+  <button class="opt">It limits how many regions each collector queries in parallel</button>
+  <button class="opt">It sets how often background tickers rebuild the pricing maps</button>
+  <p class="why">The name misleads. In ec2.go the tickers use config.ScrapeInterval (default one hour) to rebuild pricing maps. GKE refreshes prices on its own 24-hour PriceRefreshInterval constant (pkg/google/gke/pricing_map.go), so the flag does not mean the same thing in every collector.</p>
+</div>
+
+<div class="quiz" data-correct="0">
+  <p class="q">4. One collector panics inside Collect. What happens to the scrape?</p>
+  <button class="opt">The panic is recovered, logged, and counted as an error</button>
+  <button class="opt">The process crashes and every other collector loses its metrics</button>
+  <button class="opt">The errgroup cancels siblings and the scrape returns HTTP 500</button>
+  <button class="opt">The provider marks the collector pending and retries it later</button>
+  <p class="why">collectOnce recovers the panic and returns it as an error. Metrics already sent stay on the channel. Pending is only for creation failures. See pkg/collectormetrics/collectormetrics.go:58.</p>
+</div>
+
+<h2>Where Azure Differs</h2>
+<table>
+  <tr><th></th><th>AWS and GCP</th><th>Azure</th></tr>
+  <tr><td>Fan-out</td><td><code>errgroup</code>, limit 10</td><td>Plain goroutines, no limit</td></tr>
+  <tr><td>Creation failure</td><td>Pending and retried</td><td>Logged and skipped</td></tr>
+</table>
+<p class="cite">pkg/aws/aws.go:627, pkg/google/gcp.go (collectConcurrencyLimit), pkg/azure/azure.go:203-227</p>
+
+<h2>Read Next</h2>
+<p>Primary source: <a href="https://prometheus.io/docs/instrumenting/writing_exporters/">Prometheus, Writing Exporters</a>. Read the Collectors, Scheduling and Failed Scrapes sections. They take about five minutes and explain most design choices you just saw.</p>
+
+<nav class="links">
+  Reference: <a href="../reference/scrape-lifecycle.html">Scrape Lifecycle Cheat Sheet</a>
+  · <a href="../index.html">Onboarding Index</a>
+  · <a href="../index.html#resources">Resources</a>
+</nav>
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

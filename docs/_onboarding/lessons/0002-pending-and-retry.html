@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 2: Pending and Retry</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+<h1>Pending and Retry</h1>
+<p class="sub">Lesson 2 of the cloudcost-exporter course. About ten minutes. Builds on <a href="0001-scrape-lifecycle.html">Lesson 1</a>.</p>
+
+<h2>Your Win</h2>
+<p>By the end, you can run one test that shows a failed collector, then explain what the exporter does about it, in five sentences.</p>
+
+<h2>Why a Collector Fails to Create</h2>
+<p>Collector constructors fetch prices before they return. EC2 builds its compute and storage pricing maps in <code>New</code> and returns an error if either fails. <span class="cite">pkg/aws/ec2/ec2.go:102-107</span> The AWS VPC collector does the same with its first pricing load. <span class="cite">pkg/aws/vpc/vpc.go:80-82</span> GKE builds its pricing map in <code>New</code>. <span class="cite">pkg/google/gke/gke.go:164-166</span> A slow or throttled pricing API therefore stops the collector from existing at all.</p>
+
+<h2>What AWS and GCP Do</h2>
+<ol class="steps">
+  <li><strong>Startup skips the service and marks it pending.</strong> The error is logged, and <code>markPending</code> stores the service with the name its collector reports. Startup does not fail. <span class="cite">pkg/aws/aws.go:316-324</span>, <span class="cite">pkg/google/gcp.go:235-240</span></li>
+  <li><strong>Each scrape reports the pending name.</strong> It emits <code>last_scrape_error=1</code>, a duration of zero and the current time, under the name the healthy collector uses. The failure and the later recovery are one series. <span class="cite">pkg/aws/aws.go:617-625</span>, <span class="cite">pkg/google/gcp.go:494-504</span></li>
+  <li><strong>A background goroutine retries.</strong> It starts only when something is pending. <span class="cite">pkg/aws/aws.go:329-331</span>, <span class="cite">pkg/google/gcp.go:245-247</span></li>
+  <li><strong>The wait doubles up to a cap.</strong> It starts at 30 seconds and doubles after each round. <span class="cite">pkg/aws/aws.go:456</span>, <span class="cite">pkg/google/gcp.go:400</span></li>
+  <li><strong>Success joins the live set.</strong> <code>addCollector</code> registers the collector, appends it and clears the pending entry. The next scrape reports <code>last_scrape_error=0</code>. <span class="cite">pkg/aws/aws.go:367-383</span></li>
+</ol>
+
+<h2>The Two Caps</h2>
+<table>
+  <tr><th></th><th>AWS</th><th>GCP</th></tr>
+  <tr><td>Initial wait</td><td>30 seconds</td><td>30 seconds</td></tr>
+  <tr><td>Maximum wait</td><td>1 hour</td><td>15 minutes</td></tr>
+  <tr><td>Jitter</td><td>+/-20%</td><td>None</td></tr>
+</table>
+<p class="cite">pkg/aws/aws.go:139-140, 413-422; pkg/google/gcp.go:162-163, 374</p>
+<p>The AWS comment gives the reason for the longer cap. Every attempt is a full pricing fetch with no pricing cache. A healthy collector refreshes once a day, so a broken one would query the Pricing API far more often. AWS runs many more exporters than GCP, and the Pricing API already throttles under load. <span class="cite">pkg/aws/aws.go:132-137</span> The GCP comment says its values mirror the AKS VM price store pattern. <span class="cite">pkg/google/gcp.go:157-160</span></p>
+<p>AWS adds jitter because rollouts restart pods together. Without it, every pod would retry at the same instant. <span class="cite">pkg/aws/aws.go:142-145</span> The GCP retry waits the exact delay. <span class="cite">pkg/google/gcp.go:374</span></p>
+
+<h2>Three Safety Details</h2>
+<ul>
+  <li><strong>One lock hold in <code>addCollector</code>.</strong> <code>Collect</code> reports every pending service under the collector's own name. If a scrape saw the collector in the list while the service was still pending, it would emit one label set twice, and the whole scrape would fail on a duplicate metric. Removing the pending entry and appending the collector under one lock prevents that. <span class="cite">pkg/aws/aws.go:359-366</span>, <span class="cite">pkg/google/gcp.go:415-422</span></li>
+  <li><strong><code>createSafely</code> recovers panics.</strong> A panicking constructor becomes an error, so it is skipped and retried. Without it, a panic in the retry goroutine would crash a serving pod and every healthy collector with it. <span class="cite">pkg/aws/aws.go:400-409</span>, <span class="cite">pkg/google/gcp.go:351-364</span></li>
+  <li><strong><code>collectorNames</code> is hand-maintained.</strong> A stale entry would report the failure under one label and the healthy collector under another, so a recovery would never look like it cleared. A missing entry falls back to the lowercased service name. <span class="cite">pkg/aws/aws.go:152-157</span>, <span class="cite">pkg/aws/aws.go:341-344</span></li>
+</ul>
+
+<h2>See It Run</h2>
+<p>Run these two tests from the repo root. The first starts the real AWS provider against a pricing API that fails, then checks that VPC is pending and reported under its healthy name. The second shows that adding the collector clears the pending report in one step.</p>
+<pre><code>go test ./pkg/aws -count=1 -v -run 'TestFaultInjection_FailedCollectorIsRecordedNotDropped|TestAWS_AddCollectorClearsPendingAtomically'</code></pre>
+<p><span class="cite">pkg/aws/aws_fault_injection_test.go:90-99</span>, <span class="cite">pkg/aws/aws_retry_test.go:202-223</span></p>
+<p>For the full recovery path on GCP, read the test that fails the catalog twice and waits for the background retry to create the GKE collector. <span class="cite">pkg/google/gcp_fault_injection_test.go:175-192</span></p>
+
+<div class="callout">
+  Say it out loud: the collector fails, the scrape reports error 1 under the healthy name, a background retry backs off, and one lock hold swaps pending for live.
+</div>
+
+<h2>Retrieval Practice</h2>
+<p>Answer from memory first. A wrong click turns red, and you can try again.</p>
+
+<div class="quiz" data-correct="2">
+  <p class="q">1. Why does addCollector remove the pending entry and append the collector in one lock hold?</p>
+  <button class="opt">It speeds up the retry loop by skipping one lock</button>
+  <button class="opt">It lets scrapes read the collector list without any lock</button>
+  <button class="opt">A scrape between the two steps could emit duplicate metrics</button>
+  <button class="opt">It keeps the registry from ever registering the collector twice</button>
+  <p class="why">Collect reports pending services under the collector's own name. A scrape that saw both would emit one label set twice and fail on a duplicate metric. See pkg/aws/aws.go:359-366.</p>
+</div>
+
+<div class="quiz" data-correct="0">
+  <p class="q">2. Why does AWS cap the retry wait at one hour while GCP caps it at 15 minutes?</p>
+  <button class="opt">Every AWS attempt refetches pricing, and the Pricing API throttles</button>
+  <button class="opt">AWS exporters run on slower machines than GCP exporters do</button>
+  <button class="opt">The AWS SDK forbids retry waits shorter than one hour</button>
+  <button class="opt">GCP collectors never fail, so a long cap is unneeded</button>
+  <p class="why">The comment at pkg/aws/aws.go:132-137 gives this reason: each attempt is a full pricing fetch, there is no cache, and the Pricing API already throttles under load.</p>
+</div>
+
+<div class="quiz" data-correct="3">
+  <p class="q">3. An Azure collector fails to create at startup. What happens?</p>
+  <button class="opt">Azure marks it pending and retries with exponential backoff later</button>
+  <button class="opt">Azure fails startup and the process exits with an error</button>
+  <button class="opt">Azure always emits last_scrape_error as 1 under its usual name</button>
+  <button class="opt">Azure logs the error, skips it, and never retries it</button>
+  <p class="why">The Azure provider logs the error and continues. It has no pending map and no retry goroutine. See pkg/azure/azure.go:138-142 and the struct at pkg/azure/azure.go:71-76.</p>
+</div>
+
+<div class="quiz" data-correct="1">
+  <p class="q">4. What does the collectorNames test guard against?</p>
+  <button class="opt">An old entry would let pricing data expire too early</button>
+  <button class="opt">A stale entry would silently split one series in two</button>
+  <button class="opt">A missing entry would make the exporter panic at startup</button>
+  <button class="opt">A duplicate entry would stop the retry goroutine from starting</button>
+  <p class="why">The map is hand-maintained. The test builds each collector and compares its Name() to the entry. See pkg/google/gcp_fault_injection_test.go:218-230. The AWS test covers only S3, RDS and ELB (pkg/aws/aws_fault_injection_test.go:128-133).</p>
+</div>
+
+<h2>Where Azure Differs</h2>
+<table>
+  <tr><th></th><th>AWS and GCP</th><th>Azure</th></tr>
+  <tr><td>Creation failure</td><td>Pending, reported, retried</td><td>Logged and skipped</td></tr>
+  <tr><td>Error metric for the failed collector</td><td><code>last_scrape_error=1</code></td><td>None</td></tr>
+  <tr><td>Provider state</td><td>Mutex, pending map</td><td>Plain collector slice</td></tr>
+</table>
+<p class="cite">pkg/azure/azure.go:71-76, 132-166, 203-228</p>
+<p>A failed Azure collector is absent from the metrics. Check the startup logs for <code>Error creating collector</code>.</p>
+
+<h2>Read Next</h2>
+<p>Primary source: <a href="../../contribute/creating-a-new-module.md">docs/contribute/creating-a-new-module.md</a>. It lists what a new collector must do, including the <code>New()</code> signature. Whatever your constructor returns as an error is what the pending and retry path handles.</p>
+
+<nav class="links">
+  Previous: <a href="0001-scrape-lifecycle.html">The Scrape Lifecycle</a>
+  · Reference: <a href="../reference/pending-and-retry.html">Pending and Retry Cheat Sheet</a>
+  · <a href="../index.html">Onboarding Index</a>
+  · <a href="../index.html#resources">Resources</a>
+</nav>
+</main>
+<script src="../assets/quiz.js"></script>
+</body>
+</html>

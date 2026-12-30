@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scrape Lifecycle Cheat Sheet</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<main>
+<h1>Scrape Lifecycle Cheat Sheet</h1>
+<p class="sub">From <a href="../lessons/0001-scrape-lifecycle.html">Lesson 1</a>. Line numbers drift, so search by symbol.</p>
+
+<h2>Six Steps</h2>
+<table>
+  <tr><th>#</th><th>Step</th><th>Look At</th></tr>
+  <tr><td>1</td><td>Request passes two metric wrappers, then <code>promhttp</code></td><td><code>createPromRegistryHandler</code></td></tr>
+  <tr><td>2</td><td>Registry calls the provider's <code>Collect</code></td><td><code>registry.MustRegister(csp)</code></td></tr>
+  <tr><td>3</td><td>Context gets <code>collectorTimeout</code> (default 1m)</td><td><code>AWS.Collect</code></td></tr>
+  <tr><td>4</td><td>Pending services emit error=1</td><td><code>snapshot</code>, <code>notCreated</code></td></tr>
+  <tr><td>5</td><td><code>errgroup</code> (limit 10) calls <code>collectormetrics.Collect</code></td><td><code>collectOnce</code></td></tr>
+  <tr><td>6</td><td>Collector reads cache plus live inventory, provider adds three <code>last_scrape_*</code> metrics</td><td><code>ec2.Collector.Collect</code></td></tr>
+</table>
+
+<h2>Key Facts</h2>
+<ul>
+  <li><code>ExporterName</code> (<code>cloudcost_exporter</code>) names operational metrics. <code>MetricPrefix</code> (<code>cloudcost</code>) names cost metrics.</li>
+  <li>Handler uses <code>ContinueOnError</code>. Partial scrapes show in <code>promhttp_metric_handler_errors_total</code>.</li>
+  <li>Panics inside a collector become errors. They do not crash the process.</li>
+  <li>Creation failure is not scrape failure: AWS and GCP retry in the background, Azure skips.</li>
+  <li><code>-scrape-interval</code> is a background refresh interval in EC2, not a Prometheus setting.</li>
+</ul>
+<nav class="links"><a href="../lessons/0001-scrape-lifecycle.html">Back to Lesson 1</a></nav>
+</main>
+</body>
+</html>
