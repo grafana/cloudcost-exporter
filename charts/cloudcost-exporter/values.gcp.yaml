@@ -1,0 +1,9 @@
+# Example values for deploying on GCP (GKE with Workload Identity).
+# See docs/deploying/gcp/README.md.
+serviceAccount:
+  annotations:
+    iam.gke.io/gcp-service-account: cloudcost-exporter@PROJECT_ID.iam.gserviceaccount.com
+
+containerArgs:
+  - -cloud.provider=gcp
+  - -gcp.project-id=PROJECT_ID
